@@ -401,7 +401,7 @@ final class ContourPipeline {
             // MockGuidance's immediate arrival is only a geometric candidate.
             // This policy is the sole authority that can confirm the dwell.
             let now = guidanceNow()
-            let state = arrivalHold.update(MockGuidance.state(for: frame, target: target), at: now)
+            let state = arrivalHold.update(arrivalCandidate(for: frame, target: target), at: now)
 
             switch loss.update(isUsable: state.outcome != .lostTracking, at: now) {
             case .quiet:
@@ -433,6 +433,20 @@ final class ContourPipeline {
             // running.
             await feedback.present(GuidanceState(timestamp: Date(), vector: nil))
         }
+    }
+
+    /// MockGuidance's arrival candidate, unless another button on the panel is
+    /// nearer the fingertip than `target`. Its zone is measured from the target
+    /// alone and can reach a neighbouring key, so a finger resting on 8 would
+    /// otherwise arrive at 0. A vetoed frame keeps guiding toward the target.
+    private func arrivalCandidate(for frame: TrackingFrame, target: SurfaceMap.Button) -> GuidanceState {
+        let candidate = MockGuidance.state(for: frame, target: target)
+        guard candidate.outcome == .arrived, let fingertip = frame.fingertip,
+              let buttons = panelReference?.detection.map.buttons,
+              !GuidanceArrivalNeighbours.targetIsNearest(fingertip, target: target, among: buttons)
+        else { return candidate }
+        return MockGuidance.state(fingertip: fingertip, target: target.bounds.center,
+                                  timestamp: frame.timestamp, arrivalRadius: 0)
     }
 }
 
