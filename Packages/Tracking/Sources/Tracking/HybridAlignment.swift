@@ -320,7 +320,13 @@ public struct HybridAlignment: PanelAlignmentPolicy {
         }
         guard let projected else {
             // Never hand back the last screen position instead: a projection
-            // that fails means we do not know where the panel is now.
+            // that fails means we do not know where the panel is now. Close up,
+            // though, the model's corners spill past the frame while the camera
+            // still sees the panel clearly, so a strong 2D match of this frame
+            // is passed through, as when prediction is paused. A weak one isn't.
+            if visual.quad != nil, visual.confidence >= thresholds.strongVisualConfidence {
+                return report(visual, mode: .reacquiring, message: "Panel not projectable from here")
+            }
             return unavailable(visual, message: "Panel not projectable from here")
         }
         return accepted(projected, confidence: thresholds.worldConfidence, from: visual,

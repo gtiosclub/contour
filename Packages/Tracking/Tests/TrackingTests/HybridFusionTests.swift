@@ -100,6 +100,29 @@ func unprojectablePanelIsLost() throws {
     #expect(last?.hybridDiagnostics?.source == .unavailable)
 }
 
+@Test("close up, a strong 2D match still counts when the model can't be projected")
+func closeUpStrongMatchPassesThrough() throws {
+    var driver = HybridDriver()
+    try driver.calibrate()
+
+    // 15 cm from the panel on the final approach: the calibrated corners spill
+    // past the frame, but the camera still sees the panel clearly.
+    let world = HybridScene.camera(at: driver.position + SIMD3(0, 0, -0.35), planes: driver.planes)
+    #expect(throws: (any Error).self) { try PanelWorldGeometry(snapshot: world).quad(for: HybridScene.truePanel) }
+    let seen = PanelQuad(topLeft: ImagePoint(x: 0.05, y: 0.05), topRight: ImagePoint(x: 0.95, y: 0.05),
+                         bottomRight: ImagePoint(x: 0.95, y: 0.95), bottomLeft: ImagePoint(x: 0.05, y: 0.95))
+    let now = HybridScene.start.addingTimeInterval(driver.elapsed + driver.interval)
+
+    let strong = driver.alignment.update(visual: .tracked(seen, confidence: 0.9, at: now), world: world)
+    #expect(strong.quad == seen, "this frame's own match, not old corners")
+    #expect(strong.hybridDiagnostics?.source == .visual)
+
+    let weak = driver.alignment.update(visual: .tracked(seen, confidence: 0.4, at: now.addingTimeInterval(0.15)),
+                                       world: world)
+    #expect(weak.quad == nil, "a weak match still isn't trusted")
+    #expect(weak.hybridDiagnostics?.source == .unavailable)
+}
+
 // MARK: - Conflict
 
 @Test("a displaced match is ignored during the grace period")
