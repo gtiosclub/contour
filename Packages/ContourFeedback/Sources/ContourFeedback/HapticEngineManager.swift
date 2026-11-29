@@ -245,10 +245,12 @@ public final class HapticEngineManager {
         }
         let engine = try CHHapticEngine()
         engine.playsHapticsOnly = true
-        engine.resetHandler = { [weak self] in
+        // @Sendable: Core Haptics calls these on its own queue. Without it, Swift 6
+        // infers this class's main actor for the closure and traps when it runs.
+        engine.resetHandler = { @Sendable [weak self] in
             Task { @MainActor in self?.handleEngineReset() }
         }
-        engine.stoppedHandler = { [weak self] reason in
+        engine.stoppedHandler = { @Sendable [weak self] reason in
             Task { @MainActor in self?.handleEngineStopped(reason) }
         }
         self.engine = engine

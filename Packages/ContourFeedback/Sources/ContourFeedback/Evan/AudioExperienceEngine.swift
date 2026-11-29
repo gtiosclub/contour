@@ -113,7 +113,9 @@ public final class AudioExperienceEngine {
             let id = UUID()
             successID = id
             isPlayingSuccess = true
-            player.scheduleBuffer(successTone, atTime: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] in
+            // @Sendable: AVAudioPlayerNode calls this on its render thread. Without it,
+            // Swift 6 infers the main actor for the closure and traps when it runs.
+            player.scheduleBuffer(successTone, atTime: nil, options: [], completionCallbackType: .dataPlayedBack) { @Sendable [weak self] in
                 Task { @MainActor in
                     guard let self, self.successID == id else { return }
                     self.stop()

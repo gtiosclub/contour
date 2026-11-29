@@ -351,6 +351,31 @@ struct PipelineWiringTests {
         #expect(!engine.didReachTarget)
     }
 
+    @Test("A finger resting on the neighbouring key never confirms arrival", arguments: [false, true])
+    func neighbourKeyDoesNotArrive(onTarget: Bool) async throws {
+        // 8 above 0 with centres 0.045 apart: closer than MockGuidance's 0.05
+        // arrival radius, like the rows of a real keypad.
+        let eight = SurfaceMap.Button(label: "8", bounds: PanelRect(x: 0.45, y: 0.50, width: 0.06, height: 0.04), confidence: 1)
+        let zero = SurfaceMap.Button(label: "0", bounds: PanelRect(x: 0.45, y: 0.545, width: 0.06, height: 0.04), confidence: 1)
+        let photo = PanelPhoto(data: Data(), pixelSize: PixelSize(width: 100, height: 100), timestamp: Date())
+        let reference = try PanelReference(photo: photo, detection: PanelDetection(
+            referencePhotoID: photo.id, quad: .fullFrame, map: SurfaceMap(buttons: [eight, zero], confidence: 1)))
+        let fingertip = onTarget ? zero.bounds.center : eight.bounds.center
+        let engine = PrintingFeedbackEngine(isPrinting: false)
+        let epoch = ContinuousClock.now
+        var tick = 0
+        let pipeline = ContourPipeline(surfaceUnderstanding: MockSurfaceUnderstanding(),
+            tracking: ScriptedFrames(script: (0..<16).map { _ in targetFrame(fingertip: fingertip) }),
+            feedback: engine, liveComponents: [], guidanceNow: {
+                defer { tick += 1 }
+                return epoch.advanced(by: .milliseconds(tick * 100))
+            })
+        await pipeline.replaceReference(with: reference)
+        #expect(pipeline.canGuide)
+        await pipeline.guide(to: zero)
+        #expect(await engine.outcomes == (onTarget ? [.arrived] : []))
+    }
+
 }
 
 /// A tracking source that plays back fixed frames and finishes.
