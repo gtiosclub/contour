@@ -159,14 +159,12 @@ nonisolated struct CookTimePlan: Equatable {
         cookTimeKeys.filter { key(named: $0, in: map) == nil }
     }
 
-    /// Whether `map` has one clear key for every step of at least one cook time
-    /// the phone knows, so a minute and a half still works when only the 2 for
-    /// 2:00 wasn't read.
+    /// Whether `map` has one clear key for every step of a minute and a half,
+    /// the demo's cook time. A missing 2 (only 2:00 needs it) isn't a reason to
+    /// scan again; a missing 1 is, even though 0:30 could still be guided.
     static func canGuideACookTime(on map: SurfaceMap) -> Bool {
         let missing = missingKeys(in: map)
-        return CookTime.known.contains { time in
-            !(["Time Cook", "Start"] + time.digits.map(String.init)).contains(where: missing.contains)
-        }
+        return !(["Time Cook", "Start", "1", "3", "0"]).contains(where: missing.contains)
     }
 
     /// The one key a plan step called `name` goes to: Time Cook, Start, or the

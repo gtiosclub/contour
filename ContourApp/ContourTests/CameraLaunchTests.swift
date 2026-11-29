@@ -307,6 +307,9 @@ struct CameraLaunchTests {
                 == "Panel ready. \(choose) Cook times not ready, missing Time Cook and the number keys.\(advice)")
         // A minute and a half works without the 2, so a missing 2 isn't a reason to scan again.
         #expect(CameraLaunchModel.readyStatus(for: map("Time Cook", "1", "3", "0", "Start")) == "Panel ready. Cook times ready. \(choose)")
+        // 0:30 could still be guided without the 1, but the demo asks for a minute and a half.
+        #expect(CameraLaunchModel.readyStatus(for: map("Time Cook", "3", "0", "Start"))
+                == "Panel ready. \(choose) Cook times not ready, missing 1 and 2.\(advice)")
         // One stray digit used to hide that the cook times couldn't be guided.
         #expect(CameraLaunchModel.readyStatus(for: map("Time Cook", "1", "Start"))
                 == "Panel ready. \(choose) Cook times not ready, missing \(["3", "0", "2"].formatted(.list(type: .and))).\(advice)")

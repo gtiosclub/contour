@@ -225,6 +225,7 @@ struct CookTimePlanTests {
         #expect(CookTimePlan.canGuideACookTime(on: microwave01))
         #expect(CookTimePlan.canGuideACookTime(on: map(["Time Cook", "1", "3", "0", "Start"])), "1:30 and 0:30 need no 2")
         #expect(!CookTimePlan.canGuideACookTime(on: map(["Time Cook", "1", "3", "0", "Delay Start"])), "No Start")
+        #expect(!CookTimePlan.canGuideACookTime(on: map(["Time Cook", "3", "0", "Start"])), "0:30 alone isn't the demo's 1:30")
         #expect(!CookTimePlan.canGuideACookTime(on: noTimeCook))
         #expect(!CookTimePlan.canGuideACookTime(on: .empty))
     }
