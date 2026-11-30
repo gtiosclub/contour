@@ -27,9 +27,10 @@ struct GuidanceLossEpisodeTests {
         #expect(episode.update(isUsable: false, at: start.advanced(by: .milliseconds(399))) == .holdingLoss)
         #expect(episode.update(isUsable: false, at: start.advanced(by: .milliseconds(400))) == .announceLoss)
         #expect(episode.update(isUsable: false, at: start.advanced(by: .seconds(1))) == .holdingLoss)
-        #expect(episode.update(isUsable: true, at: start.advanced(by: .seconds(1.1))) == .holdingLoss)
-        #expect(episode.update(isUsable: true, at: start.advanced(by: .seconds(1.25))) == .resume)
-        #expect(episode.update(isUsable: false, at: start.advanced(by: .seconds(1.3))) == .ridingOut)
+        // Whole milliseconds: 1.25 - 1.1 in floating-point seconds is a hair under 150 ms.
+        #expect(episode.update(isUsable: true, at: start.advanced(by: .milliseconds(1100))) == .holdingLoss)
+        #expect(episode.update(isUsable: true, at: start.advanced(by: .milliseconds(1250))) == .resume)
+        #expect(episode.update(isUsable: false, at: start.advanced(by: .milliseconds(1300))) == .ridingOut)
         episode.reset()
         #expect(episode.update(isUsable: false, at: start.advanced(by: .seconds(2))) == .ridingOut)
     }
