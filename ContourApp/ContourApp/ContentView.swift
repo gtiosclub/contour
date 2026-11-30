@@ -20,8 +20,13 @@ struct ContentView: View {
     init(pipeline: ContourPipeline, camera: CameraService) {
         self.pipeline = pipeline
         self.camera = camera
+        #if DEBUG
+        let numbersFirst: @MainActor () -> Bool = { UserDefaults.standard.bool(forKey: CookTimePlan.numbersFirstKey) }
+        #else
+        let numbersFirst: @MainActor () -> Bool = { false }
+        #endif
         _experience = State(initialValue: CameraLaunchModel(camera: camera, pipeline: pipeline,
-                                                            openAI: OpenAIPlans.fromBundle()))
+                                                            openAI: OpenAIPlans.fromBundle(), numbersFirst: numbersFirst))
     }
 
     var body: some View {

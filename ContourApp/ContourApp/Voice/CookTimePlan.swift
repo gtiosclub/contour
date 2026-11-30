@@ -2,8 +2,10 @@
 //  CookTimePlan.swift
 //  ContourApp — throwaway multi-step demo, not for merging
 //
-//  "cook for a minute and a half" to Time Cook, 1, 3, 0, Start, on the phone with
-//  no server. The real versions are #165 (cook times) and #161 (walking the steps).
+//  "cook for a minute and a half" to Time Cook, 1, 3, 0, Start on the Magic Chef,
+//  or to 1, 3, 0, Start on a panel with no Time Cook key where a tap on a number
+//  doesn't cook, on the phone with no server. The real versions are #165 (cook
+//  times) and #161 (walking the steps).
 //
 
 import ContourCore
@@ -119,31 +121,88 @@ nonisolated struct CookTimePlan: Equatable {
 
     var steps: [Step]
     var say: String
+    /// The number keys are tapped, not pressed: on this panel holding one starts
+    /// Express Cook.
+    var tapsNumbers = false
 
     func progress(at index: Int) -> String {
         "Step \(index + 1) of \(steps.count): \(steps[index].name)"
     }
 
+    /// How a cook time is typed on a panel. The phone's plans, the server's plans
+    /// and the scan's "Ready." all go by this one decision.
+    enum Entry: Equatable {
+        /// Time Cook, the digits, then Start: the Magic Chef, where a number
+        /// pressed first starts Express Cook. Also a panel that shows it has Time
+        /// Cook when the key itself wasn't read clearly, so a plan asks for a rescan.
+        case timeCook
+        /// The digits, then Start: no Time Cook key, and a tap on a number doesn't
+        /// cook. `because` is what showed it, a label or the presenter's switch.
+        case numbersFirst(because: String)
+        /// No Time Cook key, and nothing shows a number is safe to press first.
+        case noTimeCook
+
+        var needsTimeCook: Bool {
+            if case .numbersFirst = self { false } else { true }
+        }
+
+        /// For the trace.
+        var name: String {
+            switch self {
+            case .timeCook: "Time Cook"
+            case .numbersFirst(let because): "numbers first (\(because))"
+            case .noTimeCook: "no Time Cook key"
+            }
+        }
+    }
+
+    /// How `map` types a cook time, in this order:
+    /// 1. Time and Cook on one label: the panel has Time Cook. One clear key
+    ///    is pressed first; a label like "Time Cook TART", or two of them, gets
+    ///    "I can't find Time Cook. Scan again." from the plan.
+    /// 2. A key only the Magic Chef has, like Kitchen Timer or Add 30 Sec: it has
+    ///    Time Cook too and the scan missed it, so the same. This beats the switch.
+    /// 3. A key only the Demo Day microwave has (Sound, Leftovers), or its "Hold
+    ///    for Express Cook" line: numbers first. So does `numbersFirst`, the
+    ///    presenter's switch in Developer tools.
+    /// 4. Otherwise no plan types a time. A Magic Chef scan that missed Time Cook
+    ///    and all of its own keys lands here, and nothing is pressed from idle.
+    ///
+    /// Express Cook alone counts for nothing either way: both panels print it.
+    static func entry(on map: SurfaceMap, numbersFirst: Bool = false) -> Entry {
+        let labels = map.buttons.compactMap(\.label)
+        if labels.contains(where: hasTimeCookWords) || labels.contains(where: isMagicChefOnly) { return .timeCook }
+        if let label = labels.first(where: showsNumbersFirst) { return .numbersFirst(because: label) }
+        return numbersFirst ? .numbersFirst(because: "switch") : .noTimeCook
+    }
+
     /// The plan for `request` on `map`. `nil` if it has no cook time, so it can
     /// go on to the one-button lookup.
     ///
-    /// Time Cook is always first. On a panel with Express Cook, like the demo
-    /// Magic Chef, a number pressed first can start cooking, so without a Time
-    /// Cook key there's no plan.
-    static func make(for request: String, in map: SurfaceMap) -> Outcome? {
+    /// The keys depend on `entry(on:numbersFirst:)`. On a panel with Express Cook,
+    /// like the demo Magic Chef, a number pressed first can start cooking, so Time
+    /// Cook is first there, and without one clear Time Cook key there's no plan.
+    static func make(for request: String, in map: SurfaceMap, numbersFirst: Bool = false) -> Outcome? {
         guard let time = CookTime.parse(request) else { return nil }
-        let names = ["Time Cook"] + time.digits.map(String.init) + ["Start"]
+        let entry = Self.entry(on: map, numbersFirst: numbersFirst)
+        let names = (entry.needsTimeCook ? ["Time Cook"] : []) + time.digits.map(String.init) + ["Start"]
         let steps = names.compactMap { name in key(named: name, in: map).map { Step(name: name, button: $0) } }
         guard steps.count == names.count else {
             var missing: [String] = []
             for name in names where key(named: name, in: map) == nil && !missing.contains(name) {
                 missing.append(name)
             }
+            // Scanning again can't add a key the panel doesn't have.
+            if entry == .noTimeCook, missing == ["Time Cook"] { return .missing(noTimeCookKey) }
             return .missing(noClearKey(for: missing))
         }
         let heading = time.spoken.prefix(1).uppercased() + time.spoken.dropFirst()
-        return .plan(CookTimePlan(steps: steps, say: "\(heading): \(names.joined(separator: ", "))."))
+        return .plan(CookTimePlan(steps: steps, say: "\(heading): \(names.joined(separator: ", ")).",
+                                  tapsNumbers: !entry.needsTimeCook))
     }
+
+    /// A panel with no Time Cook key and nothing to show a number is safe to press first.
+    static let noTimeCookKey = "No Time Cook key here, so I won't type a time."
 
     /// Every key the phone's cook times press, in the order they're pressed.
     static let cookTimeKeys: [String] = {
@@ -154,17 +213,20 @@ nonisolated struct CookTimePlan: Equatable {
         return keys + ["Start"]
     }()
 
-    /// The keys in `cookTimeKeys` that `map` has no one clear key for. Empty
-    /// means every cook time the phone knows can be guided on it.
-    static func missingKeys(in map: SurfaceMap) -> [String] {
-        cookTimeKeys.filter { key(named: $0, in: map) == nil }
+    /// The keys in `cookTimeKeys` that `map` has no one clear key for, leaving out
+    /// Time Cook where the panel types numbers first. Empty means every cook time
+    /// the phone knows can be guided on it.
+    static func missingKeys(in map: SurfaceMap, numbersFirst: Bool = false) -> [String] {
+        let needed = entry(on: map, numbersFirst: numbersFirst).needsTimeCook
+            ? cookTimeKeys : cookTimeKeys.filter { $0 != "Time Cook" }
+        return needed.filter { key(named: $0, in: map) == nil }
     }
 
     /// Whether `map` has one clear key for every step of a minute and a half,
     /// the demo's cook time. A missing 2 (only 2:00 needs it) isn't a reason to
     /// scan again; a missing 1 is, even though 0:30 could still be guided.
-    static func canGuideACookTime(on map: SurfaceMap) -> Bool {
-        let missing = missingKeys(in: map)
+    static func canGuideACookTime(on map: SurfaceMap, numbersFirst: Bool = false) -> Bool {
+        let missing = missingKeys(in: map, numbersFirst: numbersFirst)
         return !(["Time Cook", "Start", "1", "3", "0"]).contains(where: missing.contains)
     }
 
@@ -194,7 +256,37 @@ nonisolated struct CookTimePlan: Equatable {
         let words = label.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
         return words.count == 2 && Set(words) == ["time", "cook"]
     }
+
+    /// Time and cook anywhere on it, even run into other words: "Time Cook TART",
+    /// "Time Defrost Express Cook 2". Erring this way only refuses more.
+    static func hasTimeCookWords(_ label: String) -> Bool {
+        let text = label.lowercased()
+        return text.contains("time") && text.contains("cook")
+    }
+
+    /// A key the Magic Chef has and the Demo Day microwave doesn't. Spaces don't
+    /// count, since a scan can lose them: "Add30Sec".
+    static func isMagicChefOnly(_ label: String) -> Bool {
+        let text = label.lowercased().filter { $0.isLetter || $0.isNumber }
+        return ["kitchen", "dinner", "frozen", "potato", "pizza", "add30", "30sec"].contains(where: text.contains)
+    }
+
+    /// A label only a panel where a tap on a number doesn't cook has: a Sound or
+    /// Leftovers key, or the "Hold for Express Cook" line over its numbers. "Hold
+    /// 3 sec" on another panel isn't one.
+    static func showsNumbersFirst(_ label: String) -> Bool {
+        let words = Set(label.lowercased().split { !$0.isLetter }.map(String.init))
+        return !words.isDisjoint(with: ["sound", "leftovers", "leftover"])
+            || words.contains("hold") && !words.isDisjoint(with: ["express", "cook"])
+    }
 }
+
+#if DEBUG
+extension CookTimePlan {
+    /// Where Developer tools keeps the presenter's "Panel has no Time Cook" switch.
+    static let numbersFirstKey = "panelHasNoTimeCook"
+}
+#endif
 
 /// The word that moves a plan on to its next key.
 nonisolated enum NextWord {

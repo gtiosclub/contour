@@ -294,10 +294,15 @@ extension CameraLaunchModel {
         return pipeline.guidanceArrived ? "arrived" : "endedBefore"
     }
 
-    /// Whether the panel can guide a cook time, or which keys it's missing.
+    /// How the panel types a cook time and why, then whether it can guide one or
+    /// which keys it's missing: "numbers first (Sound): ready".
     var traceCookTimes: String? {
-        map.map { CookTimePlan.canGuideACookTime(on: $0) ? "ready"
-            : "missing " + CookTimePlan.missingKeys(in: $0).joined(separator: ", ") }
+        let numbersFirst = self.numbersFirst()
+        return map.map { map in
+            let entry = CookTimePlan.entry(on: map, numbersFirst: numbersFirst).name
+            return CookTimePlan.canGuideACookTime(on: map, numbersFirst: numbersFirst) ? "\(entry): ready"
+                : "\(entry): missing " + CookTimePlan.missingKeys(in: map, numbersFirst: numbersFirst).joined(separator: ", ")
+        }
     }
 }
 

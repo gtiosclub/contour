@@ -52,11 +52,13 @@ nonisolated struct OpenAIPlans: Sendable {
 
 nonisolated extension CookTimePlan {
     /// A server plan in the form the step loop walks, held to the phone plan's rules:
-    /// one clear key for every step, and no number before Time Cook, since on a panel
-    /// with Express Cook a number pressed first can start cooking. The sentence is
-    /// built here from the same names as the steps, not taken from the model, so
-    /// what the user hears is what they'll be guided through.
-    static func make(serverSteps: [SurfaceMap.Button], in map: SurfaceMap) -> Outcome {
+    /// one clear key for every step, and numbers only the way `entry(on:numbersFirst:)`
+    /// types them. With Time Cook, no number before it, since on a panel with Express
+    /// Cook a number pressed first can start cooking. Numbers first, Start last, since
+    /// the time waits for it. With neither, no numbers at all. The sentence is built
+    /// here from the same names as the steps, not taken from the model, so what the
+    /// user hears is what they'll be guided through.
+    static func make(serverSteps: [SurfaceMap.Button], in map: SurfaceMap, numbersFirst: Bool = false) -> Outcome {
         let start = TargetMatcher().match("start", in: map)?.button
         let steps = serverSteps.map { button in
             let label = trimmed(button.label)
@@ -74,19 +76,32 @@ nonisolated extension CookTimePlan {
             let label = trimmed(step.button.label)
             return !label.isEmpty && label.allSatisfy(\.isNumber)
         }
-        if let firstDigit, !steps[..<firstDigit].contains(where: { isTimeCook(trimmed($0.button.label)) }) {
-            return .missing(only(in: map, where: isTimeCook) == nil ? noClearKey(for: ["Time Cook"]) : skipsTimeCook)
+        let entry = Self.entry(on: map, numbersFirst: numbersFirst)
+        if let firstDigit {
+            switch entry {
+            case .timeCook:
+                if !steps[..<firstDigit].contains(where: { isTimeCook(trimmed($0.button.label)) }) {
+                    return .missing(only(in: map, where: isTimeCook) == nil ? noClearKey(for: ["Time Cook"]) : skipsTimeCook)
+                }
+            case .numbersFirst:
+                guard steps.last?.name == "Start" else { return .missing(endsWithoutStart) }
+            case .noTimeCook:
+                return .missing(noTimeCookKey)
+            }
         }
 
         let names = steps.map(\.name)
         let say = names.count > 1
             ? "Press \(names.dropLast().joined(separator: ", ")), then \(names[names.count - 1])."
             : "Press \(names.joined())."
-        return .plan(CookTimePlan(steps: steps, say: say))
+        return .plan(CookTimePlan(steps: steps, say: say, tapsNumbers: !entry.needsTimeCook))
     }
 
     /// The panel has Time Cook, but the server's plan presses a number before it.
     static let skipsTimeCook = "That plan presses a number before Time Cook, so I won't run it."
+
+    /// The panel types numbers first, but the server's plan doesn't finish on Start.
+    static let endsWithoutStart = "That plan types a time but doesn't end on Start, so I won't run it."
 
     private static func trimmed(_ label: String?) -> String {
         label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

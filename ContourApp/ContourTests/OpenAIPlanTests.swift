@@ -615,10 +615,31 @@ struct OpenAIVoiceFlowTests {
                           server: server)
         r.model.sayAButton()
         await r.model.waitForWork()
-        #expect(r.speaker.spoken == ["One sec.", CookTimePlan.noClearKey(for: ["Time Cook"])])
+        // Nothing on this panel shows a number is safe to press first.
+        #expect(r.speaker.spoken == ["One sec.", CookTimePlan.noTimeCookKey])
         #expect(r.finger.streamCount == 0)
         #expect(r.model.plan == nil)
         #expect(r.model.voiceTranscript.isEmpty)
+    }
+
+    @Test("A server plan on the Demo Day microwave: numbers first, each one tapped")
+    func numbersFirstWalk() async {
+        let server = FakeServer()
+        server.labels = ["1", "0", "0", "Start"]
+        let r = await rig(say: "heat up my coffee",
+                          map: panel(labels: Array("1234567890").map(String.init) + ["Stop", "Start", "Beverage", "Sound"]),
+                          server: server)
+        r.model.sayAButton()
+        await r.model.waitForWork()
+        #expect(r.speaker.spoken == [
+            "One sec.",
+            "Press 1, 0, 0, then Start.",
+            "Tap it, then say next.",
+            "Now 0.", "Tap it.",
+            "Now 0.", "Tap it.",
+            "Now Start.", "Press Start. Done.",
+        ])
+        #expect(r.finger.streamCount == 4)
     }
 
     @Test("No steps, no match: keeps the server's sentence and guides nowhere")
@@ -797,12 +818,49 @@ struct ServerStepsTests {
         func outcome(_ labels: [String], in map: SurfaceMap) -> CookTimePlan.Outcome {
             CookTimePlan.make(serverSteps: labels.map { button($0, in: map) }, in: map)
         }
-        #expect(outcome(["1", "0", "0", "Start/Pause"], in: noTimeCook) == .missing(CookTimePlan.noClearKey(for: ["Time Cook"])))
-        #expect(outcome(["Beverage", "2", "Start/Pause"], in: noTimeCook) == .missing(CookTimePlan.noClearKey(for: ["Time Cook"])))
+        // Nothing on this panel shows a number is safe to press first.
+        #expect(outcome(["1", "0", "0", "Start/Pause"], in: noTimeCook) == .missing(CookTimePlan.noTimeCookKey))
+        #expect(outcome(["Beverage", "2", "Start/Pause"], in: noTimeCook) == .missing(CookTimePlan.noTimeCookKey))
         #expect(outcome(["1", "0", "0", "Start/Pause"], in: map) == .missing(CookTimePlan.skipsTimeCook))
         #expect(outcome(["1", "Time Cook", "0", "0", "Start/Pause"], in: map) == .missing(CookTimePlan.skipsTimeCook))
         #expect(plan(["Beverage", "Start/Pause"], in: noTimeCook) != nil, "No numbers, nothing to refuse")
         #expect(plan(["Time Cook", "1", "0", "0", "Start/Pause"], in: map) != nil)
+    }
+}
+
+@Suite("A server plan on a panel with no Time Cook")
+struct ServerStepsNumbersFirstTests {
+    private let digits = Array("1234567890").map(String.init)
+    private func outcome(_ labels: [String], in map: SurfaceMap, numbersFirst: Bool = false) -> CookTimePlan.Outcome {
+        CookTimePlan.make(serverSteps: labels.map { label in map.buttons.first { $0.label == label }! }, in: map,
+                          numbersFirst: numbersFirst)
+    }
+
+    @Test("A Sound key: numbers first, tapped, with Start last")
+    func numbersFirst() throws {
+        let map = panel(labels: digits + ["Stop", "Start", "Beverage", "Sound"])
+        guard case .plan(let plan) = outcome(["1", "0", "0", "Start"], in: map) else {
+            Issue.record("refused")
+            return
+        }
+        #expect(plan.say == "Press 1, 0, 0, then Start.")
+        #expect(plan.steps.map(\.name) == ["1", "0", "0", "Start"])
+        #expect(plan.tapsNumbers)
+        #expect(outcome(["1", "0", "0"], in: map) == .missing(CookTimePlan.endsWithoutStart))
+        #expect(outcome(["Start", "1", "0", "0"], in: map) == .missing(CookTimePlan.endsWithoutStart))
+        #expect(outcome(["1", "0", "Start", "0"], in: map) == .missing(CookTimePlan.endsWithoutStart))
+        if case .plan = outcome(["Beverage", "Start"], in: map) {} else { Issue.record("No numbers, nothing to refuse") }
+        if case .plan = outcome(["Beverage"], in: map) {} else { Issue.record("No numbers, nothing to refuse") }
+    }
+
+    @Test("The presenter's switch does the same on a panel that shows nothing, but never past a Magic Chef key")
+    func theSwitch() {
+        let bare = panel(labels: digits + ["Start/Pause", "Beverage"])
+        #expect(outcome(["1", "0", "0", "Start/Pause"], in: bare) == .missing(CookTimePlan.noTimeCookKey))
+        if case .plan = outcome(["1", "0", "0", "Start/Pause"], in: bare, numbersFirst: true) {} else { Issue.record("refused") }
+        let magicChef = panel(labels: digits + ["Start/Pause", "Add 30 Sec", "Beverage"])
+        #expect(outcome(["1", "0", "0", "Start/Pause"], in: magicChef, numbersFirst: true)
+                == .missing(CookTimePlan.noClearKey(for: ["Time Cook"])))
     }
 }
 

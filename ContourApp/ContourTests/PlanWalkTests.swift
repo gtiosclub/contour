@@ -26,6 +26,16 @@ private func panel(timeCook: Bool = true, digits: String = "1234567890") -> Surf
     }, confidence: 1)
 }
 
+/// The Demo Day microwave: no Time Cook, and a quick tap on a number doesn't cook.
+/// `sign` is the one label that shows it.
+private func newPanel(sign: String? = "Sound", extra: [String] = []) -> SurfaceMap {
+    let labels = Array("1234567890").map(String.init) + ["Stop", "Start", "Popcorn"] + (sign.map { [$0] } ?? []) + extra
+    return SurfaceMap(buttons: labels.enumerated().map { i, label in
+        SurfaceMap.Button(label: label, bounds: PanelRect(x: Double(i % 4) * 0.25, y: Double(i / 4) * 0.25,
+                                                          width: 0.2, height: 0.2), confidence: 1)
+    }, confidence: 1)
+}
+
 /// Each `frames()` puts the finger on the key `target` names, long enough to hold.
 private final class FingerOnTheKey: TrackingSource, @unchecked Sendable {
     private let lock = NSLock()
@@ -197,14 +207,14 @@ struct PlanWalkTests {
     private func scanned(say: String = "cook for a minute and a half", map: SurfaceMap = panel(),
                          tracking: (any TrackingSource)? = nil, speaker: FakeSpeaker,
                          next: @escaping @MainActor () async throws -> Bool = { true },
-                         reminderDelay: Duration = .seconds(60))
+                         reminderDelay: Duration = .seconds(60), numbersFirst: Bool = false)
         async -> (model: CameraLaunchModel, finger: FingerOnTheKey) {
         // The finger follows the plan: whichever key the model is on right now.
         var read: (() -> PanelPoint?)?
         let finger = FingerOnTheKey { read?() }
         let model = CameraLaunchModel(camera: CameraService(), pipeline: pipeline(map: map, tracking: tracking ?? finger),
             listen: { map in VoiceRequest.Heard(text: say, button: ButtonLookup.button(for: say, in: map)) },
-            listenForNext: next, speaker: speaker, reminderDelay: reminderDelay)
+            listenForNext: next, speaker: speaker, numbersFirst: { numbersFirst }, reminderDelay: reminderDelay)
         read = { [weak model] in
             guard let model, let plan = model.plan else { return nil }
             return plan.steps[model.planIndex].button.bounds.center
@@ -637,6 +647,65 @@ struct PlanWalkTests {
         #expect(model.status == CookTimePlan.noClearKey(for: ["Time Cook"]))
         #expect(model.status.hasSuffix("Scan again."))
         #expect(speaker.spoken == [model.status])
+    }
+
+    @Test("No Time Cook, but Sound on the panel: 1, 3, 0, Start, tapping each number")
+    func numbersFirst() async {
+        let speaker = FakeSpeaker()
+        let (model, finger) = await scanned(map: newPanel(), speaker: speaker)
+        #expect(model.status == "Ready.")
+        model.sayAButton()
+        await model.waitForWork()
+        #expect(speaker.spoken == [
+            "Minute and a half: 1, 3, 0, Start.",
+            "Tap it, then say next.",
+            "Now 3.", "Tap it.",
+            "Now 0.", "Tap it.",
+            "Now Start.", "Press Start. Done.",
+        ])
+        #expect(finger.streamCount == 4)
+        #expect(model.plan == nil)
+    }
+
+    @Test("Numbers first: the screen counts four steps and says to tap the number")
+    func numbersFirstOnScreen() async {
+        let speaker = FakeSpeaker()
+        let (model, _) = await scanned(map: newPanel(), speaker: speaker, next: Self.hangs)
+        model.sayAButton()
+        await until { model.listening && model.planIndex == 0 && model.canMoveOn }
+        #expect(model.planProgress == "Step 1 of 4: 1")
+        #expect(model.status == "Tap 1. Listening to move on.")
+        model.stop()
+        await model.waitForWork()
+    }
+
+    @Test("The presenter's switch types numbers first on a panel that shows nothing, but not past a Magic Chef key")
+    func numbersFirstSwitch() async {
+        let speaker = FakeSpeaker()
+        let (model, finger) = await scanned(map: newPanel(sign: nil), speaker: speaker, numbersFirst: true)
+        model.sayAButton()
+        await model.waitForWork()
+        #expect(speaker.spoken.first == "Minute and a half: 1, 3, 0, Start.")
+        #expect(finger.streamCount == 4)
+
+        let refused = FakeSpeaker()
+        let (magicChef, untouched) = await scanned(map: panel(timeCook: false), speaker: refused, numbersFirst: true)
+        magicChef.sayAButton()
+        await magicChef.waitForWork()
+        #expect(untouched.streamCount == 0)
+        #expect(refused.spoken == [CookTimePlan.noClearKey(for: ["Time Cook"])])
+    }
+
+    @Test("No Time Cook and nothing to show a number is safe: no number is guided, and it says why")
+    func numbersFirstWithoutASign() async {
+        let speaker = FakeSpeaker()
+        let (model, finger) = await scanned(map: newPanel(sign: nil), speaker: speaker, next: Self.hangs)
+        #expect(model.status == "Missing Time Cook. Scan again.")
+        model.sayAButton()
+        await model.waitForWork()
+        #expect(finger.streamCount == 0)
+        #expect(model.plan == nil && !model.busy)
+        #expect(speaker.spoken == [CookTimePlan.noTimeCookKey])
     }
 
     @Test("The microphone failing doesn't end the plan, is said once out loud, and Next still works")

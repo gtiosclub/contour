@@ -35,16 +35,29 @@ private let addOneMin = map([
     "Start/Pause",
 ])
 
-private func plan(_ request: String, on panel: SurfaceMap = microwave01) throws -> CookTimePlan {
-    guard case .plan(let plan) = try #require(CookTimePlan.make(for: request, in: panel)) else {
+/// The Demo Day microwave's keys, with no Time Cook and nothing to show a tap
+/// on a number is safe.
+private let newPanelKeys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Stop", "0", "Start"]
+
+/// The Demo Day microwave read whole: two Defrost keys, a Sound key, and the
+/// line over its numbers. A quick tap on a number doesn't cook there.
+private let newPanel = map([
+    "Popcorn", "Beverage", "Leftovers", "Defrost", "Power Level", "Defrost", "Clock", "Timer", "Sound",
+    "Hold for Express Cook",
+] + newPanelKeys)
+
+private let newPanelBare = map(newPanelKeys)
+
+private func plan(_ request: String, on panel: SurfaceMap = microwave01, numbersFirst: Bool = false) throws -> CookTimePlan {
+    guard case .plan(let plan) = try #require(CookTimePlan.make(for: request, in: panel, numbersFirst: numbersFirst)) else {
         Issue.record("no plan for \(request)")
         throw CancellationError()
     }
     return plan
 }
 
-private func missing(_ request: String, on panel: SurfaceMap) throws -> String {
-    guard case .missing(let sentence) = try #require(CookTimePlan.make(for: request, in: panel)) else {
+private func missing(_ request: String, on panel: SurfaceMap, numbersFirst: Bool = false) throws -> String {
+    guard case .missing(let sentence) = try #require(CookTimePlan.make(for: request, in: panel, numbersFirst: numbersFirst)) else {
         Issue.record("a plan for \(request)")
         throw CancellationError()
     }
@@ -173,12 +186,16 @@ struct CookTimePlanTests {
         #expect(try missing("30 seconds", on: map(["Time Cook", "3", "0", "Start", "START"])).contains("find Start."))
     }
 
-    @Test("only words exactly time and cook count as Time Cook", arguments: [
-        "Time Defrost Express Cook 2", "Time Defrost", "Express Cook", "Express Cook 2", "Time", "Cook", "Time Cook 2",
-        "Time tefrosF",
-    ])
+    @Test("only words exactly time and cook count as Time Cook: with both on the label, the panel has one, so scan again",
+          arguments: ["Time Defrost Express Cook 2", "Time Cook 2"])
     func notTimeCook(label: String) throws {
         #expect(try missing("30 seconds", on: map([label, "3", "0", "Start"])) == CookTimePlan.noClearKey(for: ["Time Cook"]))
+    }
+
+    @Test("only words exactly time and cook count as Time Cook: without both, no time is typed at all",
+          arguments: ["Time Defrost", "Express Cook", "Express Cook 2", "Time", "Cook", "Time tefrosF"])
+    func notTimeCookWords(label: String) throws {
+        #expect(try missing("30 seconds", on: map([label, "3", "0", "Start"])) == CookTimePlan.noTimeCookKey)
     }
 
     @Test("Time Cook in either order and any case", arguments: ["Time Cook", "Cook Time", "TIME COOK", "cook/time"])
@@ -235,11 +252,17 @@ struct CookTimePlanTests {
         microwave01, noTimeCook, addOneMin, map(["Time Cook", "1", "3", "0", "Start"]),
         map(["Time Cook", "1", "2", "3", "0", "Start"]), map(["Time Cook", "1", "2", "3", "0", "0", "Start"]),
         map(["Time Cook", "Cook Time", "1", "2", "3", "0", "Start"]), map(["1", "2", "3", "0", "Start"]), .empty,
+        newPanel, newPanelBare, map(newPanelKeys + ["Sound"]), map(newPanelKeys.filter { $0 != "2" } + ["Sound"]),
+        map(newPanelKeys.filter { $0 != "Start" } + ["Leftovers"]), map(newPanelKeys + ["Sound", "Kitchen Timer"]),
+        map(newPanelKeys + ["Sound", "Time Cook TART"]), map(newPanelKeys + ["Sound", "Time Cook"]),
     ])
     func missingKeysAgreeWithPlans(panel: SurfaceMap) {
-        let plans = CookTime.known.map { CookTimePlan.make(for: $0.spoken, in: panel) }
-        let allPlan = plans.allSatisfy { if case .plan = $0 { true } else { false } }
-        #expect(CookTimePlan.missingKeys(in: panel).isEmpty == allPlan)
+        // With the presenter's switch off, and on.
+        for numbersFirst in [false, true] {
+            let plans = CookTime.known.map { CookTimePlan.make(for: $0.spoken, in: panel, numbersFirst: numbersFirst) }
+            let allPlan = plans.allSatisfy { if case .plan = $0 { true } else { false } }
+            #expect(CookTimePlan.missingKeys(in: panel, numbersFirst: numbersFirst).isEmpty == allPlan)
+        }
     }
 
     @Test("a request with no cook time falls through to the one-button lookup", arguments: [
@@ -249,6 +272,108 @@ struct CookTimePlanTests {
     func fallsThrough(request: String, label: String) {
         #expect(CookTimePlan.make(for: request, in: microwave01) == nil)
         #expect(ButtonLookup.button(for: request, in: microwave01)?.label == label)
+    }
+}
+
+@Suite("Cook times on a panel with no Time Cook")
+struct NumbersFirstTests {
+    @Test("the Demo Day microwave: the digits, then Start", arguments: [
+        ("cook for a minute and a half", ["1", "3", "0", "Start"]),
+        ("90 seconds", ["1", "3", "0", "Start"]),
+        ("2 minutes", ["2", "0", "0", "Start"]),
+        ("30 seconds", ["3", "0", "Start"]),
+    ])
+    func onNewPanel(request: String, names: [String]) throws {
+        let plan = try plan(request, on: newPanel)
+        #expect(plan.steps.map(\.name) == names)
+        for step in plan.steps { #expect(step.button.label == step.name) }
+        #expect(plan.tapsNumbers)
+    }
+
+    @Test("what it says up front, and the steps, have no Time Cook in them")
+    func saysTheKeys() throws {
+        #expect(try plan("2 minutes", on: newPanel).say == "2 minutes: 2, 0, 0, Start.")
+        let plan = try plan("cook for a minute and a half", on: newPanel)
+        #expect(plan.say == "Minute and a half: 1, 3, 0, Start.")
+        #expect(plan.progress(at: 0) == "Step 1 of 4: 1")
+        #expect(plan.progress(at: 3) == "Step 4 of 4: Start")
+    }
+
+    @Test("any one label only that panel has is enough", arguments: [
+        "Sound", "Leftovers", "LEFTOVER", "Hold for Express Cook", "HOLD FOR EXPRESS", "Hold for Cook",
+    ])
+    func oneSign(label: String) throws {
+        let panel = map(newPanelKeys + [label])
+        #expect(CookTimePlan.entry(on: panel) == .numbersFirst(because: label))
+        #expect(try plan("90 seconds", on: panel).steps.map(\.name) == ["1", "3", "0", "Start"])
+    }
+
+    @Test("labels both panels could have show nothing, so no time is typed", arguments: [
+        "Express Cook", "Hold 3 sec", "Clock", "Timer", "Popcorn", "Beverage", "Defrost", "Power Level", "Stop",
+    ])
+    func noSign(label: String) throws {
+        let panel = map(newPanelKeys + [label])
+        #expect(CookTimePlan.entry(on: panel) == .noTimeCook)
+        #expect(try missing("90 seconds", on: panel) == CookTimePlan.noTimeCookKey)
+    }
+
+    @Test("with nothing to show it, no time is typed, unless the presenter's switch says so")
+    func theSwitch() throws {
+        #expect(try missing("cook for a minute and a half", on: newPanelBare) == CookTimePlan.noTimeCookKey)
+        #expect(CookTimePlan.entry(on: newPanelBare, numbersFirst: true) == .numbersFirst(because: "switch"))
+        let plan = try plan("cook for a minute and a half", on: newPanelBare, numbersFirst: true)
+        #expect(plan.say == "Minute and a half: 1, 3, 0, Start.")
+    }
+
+    @Test("a key only the Magic Chef has means it has Time Cook, past any sign or the switch", arguments: [
+        "Kitchen Timer", "Add 30 Sec", "Add30Sec", "30 SEC", "Dinner Plate", "Frozen Vegetable", "Potato", "Pizza",
+    ])
+    func magicChefKey(label: String) throws {
+        let panel = map(newPanelKeys + ["Sound", "Hold for Express Cook", label])
+        #expect(CookTimePlan.entry(on: panel, numbersFirst: true) == .timeCook)
+        #expect(try missing("30 seconds", on: panel, numbersFirst: true) == CookTimePlan.noClearKey(for: ["Time Cook"]))
+        #expect(CookTimePlan.missingKeys(in: panel, numbersFirst: true) == ["Time Cook"])
+    }
+
+    @Test("time and cook on any label mean the panel has Time Cook, so scan again, past any sign or the switch",
+          arguments: ["Time Cook TART", "Time Defrost Express Cook 2", "TimeCook"])
+    func timeCookWords(label: String) throws {
+        let panel = map(newPanelKeys + ["Sound", label])
+        #expect(CookTimePlan.entry(on: panel, numbersFirst: true) == .timeCook)
+        #expect(try missing("30 seconds", on: panel, numbersFirst: true) == CookTimePlan.noClearKey(for: ["Time Cook"]))
+        let two = map(newPanelKeys + ["Sound", "Time Cook", "Cook Time"])
+        #expect(try missing("30 seconds", on: two, numbersFirst: true) == CookTimePlan.noClearKey(for: ["Time Cook"]))
+    }
+
+    @Test("one clear Time Cook key is always pressed first, whatever else the panel shows")
+    func timeCookWins() throws {
+        #expect(try plan("90 seconds", on: microwave01, numbersFirst: true).say == "Minute and a half: Time Cook, 1, 3, 0, Start.")
+        // The Magic Chef with Time Cook missed still asks for it, with the switch on.
+        #expect(try missing("30 seconds", on: noTimeCook, numbersFirst: true) == CookTimePlan.noClearKey(for: ["Time Cook"]))
+        let plan = try plan("90 seconds", on: map(newPanelKeys + ["Sound", "Time Cook"]), numbersFirst: true)
+        #expect(plan.steps.map(\.name) == ["Time Cook", "1", "3", "0", "Start"])
+        #expect(!plan.tapsNumbers)
+    }
+
+    @Test("a key the plan needs that wasn't read: scan again, naming it and not Time Cook")
+    func missingKey() throws {
+        let panel = map(newPanelKeys.filter { $0 != "3" } + ["Sound"])
+        #expect(try missing("90 seconds", on: panel) == "I can't find 3. Scan again.")
+        // Missing more than Time Cook on a panel that shows nothing: a rescan can still help.
+        #expect(try missing("30 seconds", on: map(["3"])) == CookTimePlan.noClearKey(for: ["Time Cook", "0", "Start"]))
+    }
+
+    @Test("the keys a panel needs depend on how it types a time")
+    func keysNeeded() {
+        #expect(CookTimePlan.missingKeys(in: newPanel).isEmpty)
+        #expect(CookTimePlan.canGuideACookTime(on: newPanel))
+        #expect(CookTimePlan.missingKeys(in: newPanelBare) == ["Time Cook"])
+        #expect(!CookTimePlan.canGuideACookTime(on: newPanelBare))
+        #expect(CookTimePlan.missingKeys(in: newPanelBare, numbersFirst: true).isEmpty)
+        #expect(CookTimePlan.canGuideACookTime(on: newPanelBare, numbersFirst: true))
+        #expect(CookTimePlan.missingKeys(in: map(newPanelKeys.filter { $0 != "1" } + ["Sound"])) == ["1"])
+        #expect(CookTimePlan.missingKeys(in: map(["1", "3", "0", "Start", "Leftovers"])) == ["2"])
+        #expect(CookTimePlan.canGuideACookTime(on: map(["1", "3", "0", "Start", "Leftovers"])), "1:30 needs no 2")
     }
 }
 

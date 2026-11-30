@@ -458,6 +458,19 @@ struct CameraLaunchTests {
         #expect(CameraLaunchModel.readyStatus(for: all, warmingUp: true) == "Ready.")
     }
 
+    @Test("A panel with no Time Cook is ready when it shows a number is safe to press first, or the switch says so")
+    func readyStatusWithoutTimeCook() {
+        #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys + ["Sound"])) == "Ready.")
+        #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys + ["Hold for Express Cook"])) == "Ready.")
+        // A rescan may still read Sound, so it says to scan again.
+        #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys)) == "Missing Time Cook. Scan again.")
+        #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys), numbersFirst: true) == "Ready.")
+        #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys + ["Sound", "Kitchen Timer"]), numbersFirst: true)
+                == "Missing Time Cook. Scan again.")
+        #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys.filter { $0 != "Start" } + ["Leftovers"]))
+                == "Missing Start. Scan again.")
+    }
+
     @Test("A scan without the cook-time keys says so, and still does after leaving and coming back")
     func numberKeysWarning() async {
         // The mock panel has Start, but no Time Cook or digit keys.
@@ -609,6 +622,20 @@ struct CameraLaunchTests {
         await model.waitForWork()
         #expect(surface.photoIDs.count == 2)
         #expect(Set(surface.photoIDs).count == 2, "Every try is a new photo")
+        #expect(model.pipeline.panelReference?.photo.id == surface.photoIDs.last)
+        #expect(model.status == "Ready.")
+    }
+
+    @Test("No Time Cook: new photos until one shows a number is safe to press first, then it stops")
+    func rescansUntilASign() async {
+        let surface = ScanSequence([.success(keys(newPanelKeys)), .success(keys(newPanelKeys + ["Sound"])),
+                                    .success(keys(newPanelKeys + ["Sound"]))])
+        let model = makeModel(pipeline(surface: surface))
+        model.scanBudget = .seconds(600)
+        await model.setActive(true).value
+        model.scan()
+        await model.waitForWork()
+        #expect(surface.photoIDs.count == 2)
         #expect(model.pipeline.panelReference?.photo.id == surface.photoIDs.last)
         #expect(model.status == "Ready.")
     }
@@ -785,6 +812,10 @@ private func keys(_ labels: [String]) -> SurfaceMap {
                                                           width: 0.2, height: 0.15), confidence: 1)
     }, confidence: 1)
 }
+
+/// The Demo Day microwave's keys, with no Time Cook and nothing to show a tap on
+/// a number is safe.
+private let newPanelKeys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Stop", "0", "Start", "Popcorn"]
 
 private let everyKey = keys(["Time Cook", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Start/Pause", "Popcorn"])
 private let missingTimeCook = keys(["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Start/Pause", "Express Cook"])

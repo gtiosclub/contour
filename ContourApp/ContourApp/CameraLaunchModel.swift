@@ -62,6 +62,10 @@ final class CameraLaunchModel {
     private let speaker: any PlanSpeaking
     private let voiceOverRunning: @MainActor () -> Bool
     private let warmingUp: @MainActor () -> Bool
+    /// The presenter's switch in Developer tools: this panel has no Time Cook key
+    /// and a tap on a number doesn't cook, so cook times type the numbers first.
+    /// Read each time it's needed, so flipping it counts from the next request.
+    let numbersFirst: @MainActor () -> Bool
     /// How long guidance can go without a direction to give before the user is
     /// told what's missing. Each reminder after that waits half as long again.
     private let reminderDelay: Duration
@@ -82,6 +86,7 @@ final class CameraLaunchModel {
          openAI: OpenAIPlans? = nil,
          voiceOverRunning: @escaping @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning },
          warmingUp: @escaping @MainActor () -> Bool = { LabelReader.isWarmingUp },
+         numbersFirst: @escaping @MainActor () -> Bool = { false },
          reminderDelay: Duration = .seconds(4)) {
         self.camera = camera
         self.pipeline = pipeline
@@ -96,6 +101,7 @@ final class CameraLaunchModel {
         self.openAI = openAI
         self.voiceOverRunning = voiceOverRunning
         self.warmingUp = warmingUp
+        self.numbersFirst = numbersFirst
         self.reminderDelay = reminderDelay
         knownReferenceID = pipeline.panelReference?.photo.id
     }
@@ -152,7 +158,8 @@ final class CameraLaunchModel {
                     DebugTrace.log("camera.ready", ["panel": map != nil])
                     ready = true
                     error = nil
-                    status = map.map { Self.readyStatus(for: $0) } ?? "Aim at the whole control panel, then scan."
+                    status = map.map { Self.readyStatus(for: $0, numbersFirst: numbersFirst()) }
+                        ?? "Aim at the whole control panel, then scan."
                 } catch {
                     guard lifecycleID == id, active else { return }
                     DebugTrace.log("camera.fail", ["error": error.localizedDescription])
@@ -166,14 +173,15 @@ final class CameraLaunchModel {
     }
 
     /// What to say once a panel is ready, and whether every cook time can be guided
-    /// on it: Time Cook, the digits and Start, each one clear key, the same check a
-    /// plan makes. Ovens and some panels really have no number keys, so the advice
-    /// has to hold for those too. While the text model is still loading, a scan
-    /// gets no digit keys wherever the phone is, so then it says to wait.
-    nonisolated static func readyStatus(for map: SurfaceMap, warmingUp: Bool = false) -> String {
-        guard !CookTimePlan.canGuideACookTime(on: map) else { return readyLine }
+    /// on it: the digits and Start, each one clear key, and Time Cook unless the
+    /// panel types numbers first, the same check a plan makes. Ovens and some panels
+    /// really have no number keys, so the advice has to hold for those too. While
+    /// the text model is still loading, a scan gets no digit keys wherever the
+    /// phone is, so then it says to wait.
+    nonisolated static func readyStatus(for map: SurfaceMap, warmingUp: Bool = false, numbersFirst: Bool = false) -> String {
+        guard !CookTimePlan.canGuideACookTime(on: map, numbersFirst: numbersFirst) else { return readyLine }
         if warmingUp { return "Almost ready. Scan again in a moment." }
-        return "Missing \(spoken(CookTimePlan.missingKeys(in: map))). Scan again."
+        return "Missing \(spoken(CookTimePlan.missingKeys(in: map, numbersFirst: numbersFirst))). Scan again."
     }
 
     /// A scan that can guide a cook time. The chime after it says the same.
@@ -200,7 +208,7 @@ final class CameraLaunchModel {
         guard !scanning else { return }
         stopWork()
         error = nil
-        status = map.map { Self.readyStatus(for: $0) } ?? "Aim at the whole control panel, then scan."
+        status = map.map { Self.readyStatus(for: $0, numbersFirst: numbersFirst()) } ?? "Aim at the whole control panel, then scan."
     }
 
     /// Await this barrier before presenting diagnostics or starting replacement work.
@@ -262,7 +270,7 @@ final class CameraLaunchModel {
         stopWork()
         error = nil
         if hasSelectionContent, let map {
-            status = Self.readyStatus(for: map)
+            status = Self.readyStatus(for: map, numbersFirst: numbersFirst())
         } else {
             status = "Aim at the whole control panel, then scan."
         }
@@ -364,7 +372,7 @@ final class CameraLaunchModel {
                 ?? "Panel outline unclear. Show all four corners and scan again."
         }
         warmUpOpenAI()
-        return Self.readyStatus(for: reference.detection.map, warmingUp: best.warmingUp)
+        return Self.readyStatus(for: reference.detection.map, warmingUp: best.warmingUp, numbersFirst: numbersFirst())
     }
 
     /// Scans one new photo. A scan that throws is a result too: the next photo may work.
@@ -387,9 +395,11 @@ final class CameraLaunchModel {
             let map = try await pipeline.detectPanel(in: photo)
             #endif
             try Task.checkCancellation()
+            let numbersFirst = self.numbersFirst()
             return ScanAttempt(reference: pipeline.panelReference, guidable: !map.buttons.isEmpty && pipeline.canGuide,
-                               missing: CookTimePlan.canGuideACookTime(on: map) ? [] : CookTimePlan.missingKeys(in: map), buttons: map.buttons.count,
-                               warmingUp: loading)
+                               missing: CookTimePlan.canGuideACookTime(on: map, numbersFirst: numbersFirst) ? []
+                                   : CookTimePlan.missingKeys(in: map, numbersFirst: numbersFirst),
+                               buttons: map.buttons.count, warmingUp: loading)
         } catch {
             DebugTrace.log("scan.error", ["error": String(describing: error)])
             guard let problem = ScanProblem.after(error) else { throw CancellationError() }
@@ -521,7 +531,7 @@ final class CameraLaunchModel {
     }
 
     private func routeRequest(_ heard: VoiceRequest.Heard, in map: SurfaceMap, referenceID: UUID?) async {
-        switch CookTimePlan.make(for: heard.text, in: map) {
+        switch CookTimePlan.make(for: heard.text, in: map, numbersFirst: numbersFirst()) {
         case .missing(let sentence):
             DebugTrace.log("plan.refused", ["from": "phone", "reason": sentence])
             voiceTranscript = ""
@@ -691,7 +701,7 @@ final class CameraLaunchModel {
             await announce("That plan has too many steps, so I won't run it.")
             return
         }
-        switch CookTimePlan.make(serverSteps: plan.steps, in: map) {
+        switch CookTimePlan.make(serverSteps: plan.steps, in: map, numbersFirst: numbersFirst()) {
         case .missing(let sentence):
             DebugTrace.log("plan.refused", ["from": "openAI", "reason": sentence])
             clearHeard()
@@ -873,16 +883,18 @@ final class CameraLaunchModel {
                 return
             }
             // Only the first key says how to move on. Once the user knows, "Press
-            // it." is enough, and the microphone still listens for next.
-            let said = reached ? (index == 0 ? "Press it, then say next." : "Press it.")
+            // it." is enough, and the microphone still listens for next. A number
+            // is tapped where holding it starts Express Cook.
+            let press = plan.tapsNumbers && step.name.allSatisfy(\.isNumber) ? "Tap" : "Press"
+            let said = reached ? (index == 0 ? "\(press) it, then say next." : "\(press) it.")
                 : "Lost \(step.name). Say next to move on."
             // The screen names the key and leaves out the word: VoiceOver can read
             // this text aloud while the microphone is open.
-            let lead = reached ? "Press \(step.name)" : "Guidance ended before \(step.name)"
+            let lead = reached ? "\(press) \(step.name)" : "Guidance ended before \(step.name)"
             await announce(said, showing: "\(lead). Listening to move on.")
             // The first key's line ends on the word the microphone listens for. On
             // AirPods, or in a room with echo, its tail can still be heard once the
-            // microphone opens, and would skip Time Cook before it's pressed.
+            // microphone opens, and would skip the first key before it's pressed.
             if reached && index == 0 { try? await Task.sleep(for: Self.echoOfNext) }
             guard await waitForNext() else { return }
         }
