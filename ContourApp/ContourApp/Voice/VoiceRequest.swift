@@ -137,17 +137,24 @@ struct VoiceRequest {
             await analyzer.cancelAndFinishNow()
             throw VoiceRequestError.noMicrophone
         }
-        DebugTrace.log("voice.open", ["for": announces ? "request" : "next"])
-        let meter = onProgress.map { report in
-            let output = input.captureAudioDataOutput
-            return Task { @MainActor in
-                while !Task.isCancelled {
-                    let power = output.connection(with: .audio)?.audioChannels.map(\.averagePowerLevel).max()
-                    let level = power.map { $0.isFinite ? min(1, max(0, Double($0 + 55) / 45)) : 0 } ?? 0
-                    report(.level(level))
-                    do { try await Task.sleep(for: .milliseconds(50)) }
-                    catch { return }
-                }
+        DebugTrace.log("voice.open", ["for": announces ? "request" : "next",
+                                      "inputs": AVAudioSession.sharedInstance().currentRoute.inputs
+                                          .map(\.portType.rawValue).joined(separator: ", ")])
+        #if DEBUG
+        // Debug builds always meter, so voice.end can say whether the microphone
+        // picked up any sound: the loudest level, in dB.
+        let onProgress: ProgressHandler? = onProgress ?? { _ in }
+        #endif
+        let peak = Mutex<Float?>(nil)
+        let output = input.captureAudioDataOutput
+        let meter = onProgress == nil ? nil : Task { @MainActor in
+            while !Task.isCancelled {
+                let power = output.connection(with: .audio)?.audioChannels.map(\.averagePowerLevel).max()
+                if let power, power.isFinite { peak.withLock { $0 = max($0 ?? power, power) } }
+                let level = power.map { $0.isFinite ? min(1, max(0, Double($0 + 55) / 45)) : 0 } ?? 0
+                onProgress?(.level(level))
+                do { try await Task.sleep(for: .milliseconds(50)) }
+                catch { return }
             }
         }
         defer { meter?.cancel() }
@@ -198,7 +205,8 @@ struct VoiceRequest {
         await analyzer.cancelAndFinishNow()
         try Task.checkCancellation()
         DebugTrace.log("voice.end", ["for": announces ? "request" : "next", "heard": heard,
-                                     "timedOut": timedOut.withLock { $0 }])
+                                     "timedOut": timedOut.withLock { $0 },
+                                     "peakDb": peak.withLock { $0 }.map { (Double($0) * 10).rounded() / 10 }])
         return heard
     }
 

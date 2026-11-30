@@ -521,7 +521,11 @@ struct LiveCameraView: View {
             .task(id: experience.ready) { updateCameraLaunch() }
             .task(id: selectionAnimationKey) { updateButtonPanel() }
             #if DEBUG
-            .onChange(of: experience.displayStatus, initial: true) { _, line in DebugTrace.log("status", ["line": line]) }
+            .onChange(of: experience.displayStatus, initial: true) { _, line in
+                // While guiding, the line follows the cue and the gap, which can flip
+                // every frame. guide.gap and guidance.second log those, capped.
+                if !experience.guiding { DebugTrace.log("status", ["line": line]) }
+            }
             #endif
             .onChange(of: experience.status) { _, message in
                 // State transitions only; tracking's per-frame output stays in the feedback engine.

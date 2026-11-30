@@ -6,7 +6,12 @@
 # heard, plans, each key's guidance and why it ended, everything said, and a
 # summary of the frames once a second while guiding. One file per launch, in
 # the app's Documents/Traces (ContourApp/ContourApp/Debug/DebugTrace.swift).
-# This copies them into one folder and shows the end of the newest.
+# This copies them into one folder, with the phone's crash reports for the app,
+# and shows the end of the newest.
+#
+# A trace that just stops, with no app.terminate or app.exception at the end,
+# crashed (look for a ContourApp .ips from that time), was stopped by iOS, or
+# was swiped away.
 #
 # USAGE
 #   Scripts/pull-traces.sh [bundle-id] [device] [destination]
@@ -120,9 +125,26 @@ if [[ $traces == 0 ]]; then
     exit 1
 fi
 
+# iOS keeps crash reports outside the app, named for the process and the time.
+# Getting them is a bonus: failing here never fails the copy of the traces.
+reports=0
+if xcrun devicectl device info files --device "$device" --domain-type systemCrashLogs --no-recurse \
+        --quiet --json-output "$work/crashes.json" 2>/dev/null; then
+    for name in $(grep -oE '[^"/]*ContourApp[^"/]*\.ips' "$work/crashes.json" | sort -u || true); do
+        if xcrun devicectl device copy from --device "$device" --domain-type systemCrashLogs \
+                --source "$name" --destination "$destination/$name" --quiet --timeout 60; then
+            reports=$((reports + 1))
+        else
+            echo "Couldn't copy the crash report $name." >&2
+        fi
+    done
+else
+    echo "Couldn't list the phone's crash reports." >&2
+fi
+
 # Names are the launch's local time, so the last one is the newest.
 newest=$(find "$destination" -maxdepth 1 -name '*.jsonl' -exec basename {} \; | sort | tail -n 1)
-echo "$traces traces in $destination"
+echo "$traces traces and $reports ContourApp crash reports in $destination"
 echo
 echo "Newest: $newest. Its last 20 lines:"
 tail -n 20 "$destination/$newest"

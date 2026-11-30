@@ -37,8 +37,8 @@ nonisolated enum DebugTrace {
     static func ms(since start: ContinuousClock.Instant) -> Int { ms(start.duration(to: .now)) }
 
     /// Starts this launch's trace with what tells one build and phone from
-    /// another, and follows what the system does to the app: the background,
-    /// quitting, memory, heat and audio.
+    /// another, and follows what the system does to the app: quitting, memory,
+    /// heat and audio, and an exception that's about to crash it.
     @MainActor static func launch() {
         #if DEBUG
         let info = Bundle.main.infoDictionary ?? [:]
@@ -70,7 +70,13 @@ nonisolated enum DebugTrace {
         func on(_ name: Notification.Name, _ handle: @escaping @Sendable (Notification) -> Void) {
             _ = center.addObserver(forName: name, object: nil, queue: nil, using: handle)
         }
-        on(UIApplication.didEnterBackgroundNotification) { _ in recorder.save() }
+        // An NSException, as AVFoundation throws, ends the app right after this.
+        // A Swift trap doesn't come here: its crash report is the record, and
+        // Scripts/pull-traces.sh copies those too.
+        NSSetUncaughtExceptionHandler { exception in
+            DebugTrace.log("app.exception", ["name": exception.name.rawValue, "reason": exception.reason])
+            DebugTrace.recorder.flush()
+        }
         on(UIApplication.willTerminateNotification) { _ in
             log("app.terminate")
             recorder.flush()
@@ -174,9 +180,10 @@ nonisolated extension Optional: TraceValue where Wrapped: TraceValue {
 }
 
 #if DEBUG
-/// One launch's trace file. Lines are put together and written on `queue`, a
-/// second at a time, so logging never waits on the disk. Nothing here throws:
-/// a trace that can't be written is lost, and the app carries on.
+/// One launch's trace file. Each line is put together and written on `queue`
+/// as it comes, so logging never waits on the disk and a crash loses as little
+/// as it can. Nothing here throws: a trace that can't be written is lost, and
+/// the app carries on.
 nonisolated final class TraceRecorder: @unchecked Sendable {
     let directory: URL
     let file: URL
@@ -187,7 +194,6 @@ nonisolated final class TraceRecorder: @unchecked Sendable {
     private let started = ContinuousClock.now
     private let logger: Logger?
     private let queue = DispatchQueue(label: "edu.gatech.contour.trace", qos: .utility)
-    private var timer: DispatchSourceTimer?
 
     // Only on `queue`.
     private var handle: FileHandle?
@@ -212,15 +218,9 @@ nonisolated final class TraceRecorder: @unchecked Sendable {
         self.keep = keep
         self.logger = logger
         queue.async { self.open() }
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(100))
-        timer.setEventHandler { [weak self] in self?.write() }
-        timer.resume()
-        self.timer = timer
     }
 
     deinit {
-        timer?.cancel()
         try? handle?.close()
     }
 
@@ -238,12 +238,7 @@ nonisolated final class TraceRecorder: @unchecked Sendable {
         queue.async { self.add(event, fields, at: now, wall: wall, every: every) }
     }
 
-    /// Writes what's waiting, without waiting for it.
-    func save() {
-        queue.async { self.write() }
-    }
-
-    /// Writes what's waiting, and returns once it's on disk.
+    /// Returns once every line logged before it is on disk.
     func flush() {
         queue.sync { write() }
     }
@@ -271,7 +266,7 @@ nonisolated final class TraceRecorder: @unchecked Sendable {
             return
         }
         pending.append(contentsOf: (text + "\n").utf8)
-        if pending.count >= 64 * 1024 { write() }
+        write()
     }
 
     /// `{"t":…,"wall":…,"ev":…}` and then the fields, by name.

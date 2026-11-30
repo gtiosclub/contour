@@ -427,10 +427,11 @@ final class ContourPipeline {
         var arrivalHold = GuidanceArrivalHold()
         var arrived = false
         var cannotTrack = false
-        let trace = GuidanceTrace(target: target.label, method: "\(trackingMethod)", feedback: feedback)
+        let trace = GuidanceTrace(target: target, method: "\(trackingMethod)", feedback: feedback)
         for await frame in source.frames() {
             if Task.isCancelled || generation != session { break }
-            if let sample = guidanceSamples?.get(), sample.frame.timestamp >= frame.timestamp {
+            let sample = guidanceSamples?.get()
+            if let sample, sample.frame.timestamp >= frame.timestamp {
                 guidanceTargetFrame = GuidanceTargetFrame(sample: sample, target: target, sessionID: session)
             } else {
                 guidanceTargetFrame = nil
@@ -463,7 +464,8 @@ final class ContourPipeline {
             let now = guidanceNow()
             let state = arrivalHold.update(arrivalCandidate(for: frame, target: target, trace: trace), at: now)
             let decision = loss.update(isUsable: state.outcome != .lostTracking, at: now)
-            trace.frame(frame, state: state, decision: decision, status: hybridStatus, at: now)
+            trace.frame(frame, sample: sample?.frame.timestamp == frame.timestamp ? sample : nil, state: state,
+                        decision: decision, status: hybridStatus, at: now)
             // A hand passing over the panel loses it for a few frames. Treat them
             // as frames that never came, as when the phone is busy: what's playing
             // and the status line stay as they were. The hold above has still

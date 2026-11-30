@@ -90,11 +90,17 @@ nonisolated struct ScanArchive: Sendable {
     /// scan's number since the app opened. Scripts/pull-scans.sh looks for
     /// names of this shape.
     static func name(for date: Date, number: Int) -> String {
+        stamp(for: date) + String(format: "-%04ld", number)
+    }
+
+    /// The capture time part of a scan's name, which the trace's scan.photo
+    /// lines give too.
+    static func stamp(for date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyy-MM-dd-HHmmss-SSS"
-        return formatter.string(from: date) + String(format: "-%04ld", number)
+        return formatter.string(from: date)
     }
 
     static func encode(_ sidecar: Sidecar) throws -> Data {
