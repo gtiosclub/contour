@@ -828,13 +828,21 @@ struct LiveCameraView: View {
                 headerActionsSlot
             }
 
+            // One status line in every state, so VoiceOver focus stays on it when
+            // listening starts and ends. While listening it reads "Listening...".
+            if !minimal || showsVoiceListening {
+                Text(compact && !showsVoiceListening ? experience.error ?? experience.displayStatus
+                     : experience.displayStatus)
+                    .font(showsVoiceListening ? Font.body.weight(.semibold) : Font.body)
+                    .glassForeground()
+                    .lineLimit(compact ? 2 : nil)
+                    .fixedSize(horizontal: false, vertical: !compact)
+                    .frame(maxWidth: showsVoiceListening ? CGFloat.infinity : nil)
+                    .accessibilityFocused($statusFocused)
+            }
+
             if showsVoiceListening {
                 VStack(spacing: 8) {
-                    Text("Listening...")
-                        .font(.body.weight(.semibold))
-                        .glassForeground()
-                        .accessibilityFocused($statusFocused)
-
                     ListeningWaveform(experience: experience)
 
                     if !experience.voiceTranscript.isEmpty {
@@ -847,11 +855,6 @@ struct LiveCameraView: View {
                 }
                 .frame(maxWidth: .infinity)
             } else if compact && !minimal {
-                Text(experience.error ?? experience.displayStatus)
-                    .font(.body)
-                    .glassForeground()
-                    .lineLimit(2)
-                    .accessibilityFocused($statusFocused)
                 Button { showMessageDetails = true } label: {
                     Text("Read full message")
                         .font(.footnote)
@@ -860,11 +863,6 @@ struct LiveCameraView: View {
                 .buttonStyle(.glass(headerGlass))
                 .frame(minHeight: 44)
             } else if !minimal {
-                Text(experience.displayStatus)
-                    .font(.body)
-                    .glassForeground()
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityFocused($statusFocused)
                 if let error = experience.error {
                     Text(error)
                         .font(.body)
