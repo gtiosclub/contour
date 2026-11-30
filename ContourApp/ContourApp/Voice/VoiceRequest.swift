@@ -121,8 +121,8 @@ struct VoiceRequest {
         }
         session.commitConfiguration()
         guard added else { throw VoiceRequestError.noMicrophone }
-        // Last, so the microphone opens as soon as this is said, and a setup that
-        // fails never says it's listening.
+        // Last, so the microphone opens as soon as the ding is over, and a setup
+        // that fails never sounds like it's listening.
         if announces { try await announceListening() }
         try Task.checkCancellation()
         let analyzer = SpeechAnalyzer(inputSequence: input.analyzerInputs, modules: [transcriber])
@@ -194,15 +194,15 @@ struct VoiceRequest {
         return heard
     }
 
-    /// Says it's listening out loud, with VoiceOver on or off, and returns once
-    /// that's finished, so recognition can't take our own words for a button name.
+    /// Plays the listening ding, with VoiceOver on or off, and returns once it's
+    /// finished, so recognition can't hear the app's own sound.
     @MainActor
     private func announceListening() async throws {
-        await Self.cue.speak("Listening. Say a button name.")
+        await Self.cue.play(.listening)
         try Task.checkCancellation()
     }
 
-    /// Kept for the app's life, so the voice is loaded after the first request.
+    /// Kept for the app's life, so the ding is loaded after the first request.
     private static let cue = PlanSpeaker()
 
 }
