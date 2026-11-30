@@ -273,7 +273,7 @@ struct LiveCameraView: View {
                 .frame(minWidth: 18)
                 .accessibilityHidden(true)
             }
-            .font(.callout.weight(.semibold))
+            .font(.contour(.callout, weight: .semibold))
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .background(ContourScreenStyle.background.opacity(0.94), in: Capsule())
@@ -425,14 +425,14 @@ struct LiveCameraView: View {
                     .padding(.top, 4)
                     .foregroundStyle(.red)
                     .accessibilityHidden(true)
-                Text(recoveryTitle).font(.title2.bold())
-                Text(camera.status.error ?? experience.error ?? experience.displayStatus).font(.callout)
+                Text(recoveryTitle).font(.contour(.title2, weight: .bold))
+                Text(camera.status.error ?? experience.error ?? experience.displayStatus).font(.contour(.callout))
                 Button {
                     DebugTrace.log("ui.tryAgain", ["camera": canRetryCamera])
                     if canRetryCamera { retryCamera() }
                     else { scanPanel() }
                 } label: {
-                    Text("Try Again").font(.headline)
+                    Text("Try Again").font(.contour(.headline, weight: .semibold))
                         .frame(maxWidth: .infinity, minHeight: 52)
                         .contentShape(Rectangle())
                 }
@@ -497,7 +497,7 @@ struct LiveCameraView: View {
                 }
 
                 if showsVoiceListening {
-                    Text("Stops on its own when you stop speaking").font(.callout)
+                    Text("Stops on its own when you stop speaking").font(.contour(.callout))
                 } else if guidance {
                     if experience.isPaused {
                         trayButton("Resume guidance", symbol: "play.fill") {
@@ -521,7 +521,7 @@ struct LiveCameraView: View {
                     planControls(progress: progress)
                 }
                 if let note = experience.planNote {
-                    Text(note).font(.callout)
+                    Text(note).font(.contour(.callout))
                 }
             }
         }
@@ -553,7 +553,7 @@ struct LiveCameraView: View {
                     .fontWeight(.semibold)
                     .foregroundStyle(ContourScreenStyle.yellow)
             }
-            .font(.callout)
+            .font(.contour(.callout))
             .fixedSize(horizontal: compact, vertical: true)
             .padding(.horizontal, 8)
             .frame(minHeight: 44)
@@ -565,27 +565,27 @@ struct LiveCameraView: View {
     @ViewBuilder
     private var dockInstructions: some View {
         if restartingCamera {
-            Text("Restarting the camera…").font(.body)
+            Text("Restarting the camera…").font(.contour(.body))
         } else if showsVoiceListening {
             ListeningWaveform(experience: experience)
             if !experience.voiceTranscript.isEmpty {
-                Text("You’re saying").font(.callout)
+                Text("You’re saying").font(.contour(.callout))
                 transcriptText.lineLimit(3)
             }
         } else if experience.hasGuidanceControls {
             if !experience.voiceTranscript.isEmpty {
-                Text("You asked: “\(experience.voiceTranscript)”").font(.callout).lineLimit(2)
+                Text("You asked: “\(experience.voiceTranscript)”").font(.contour(.callout)).lineLimit(2)
             }
-            Text(experience.guidanceInstruction).font(.headline).lineLimit(3)
+            Text(experience.guidanceInstruction).font(.contour(.headline, weight: .semibold)).lineLimit(3)
         } else if let error = experience.error {
-            Text(error).font(.callout).lineLimit(3)
+            Text(error).font(.contour(.callout)).lineLimit(3)
         } else if experience.hasSelectionContent && !experience.busy {
             Text("Say a button name, like \(Text("“Find Start”").foregroundStyle(ContourScreenStyle.yellow))")
-                .font(.headline)
+                .font(.contour(.headline, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.90))
                 .frame(maxWidth: 270)
         } else {
-            Text(experience.displayStatus).font(.body).lineLimit(textSize.isAccessibilitySize ? nil : 3)
+            Text(experience.displayStatus).font(.contour(.body)).lineLimit(textSize.isAccessibilitySize ? nil : 3)
         }
     }
 
@@ -596,7 +596,7 @@ struct LiveCameraView: View {
             VStack(spacing: 4) {
                 ContourCameraActionIcon(symbol: symbol, diameter: diameter, fill: fill, ink: ink)
                 Text(title)
-                    .font(.callout.weight(.semibold))
+                    .font(.contour(.callout, weight: .semibold))
                     .foregroundStyle(fill == ContourScreenStyle.yellow ? ContourScreenStyle.yellow : .white)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -612,7 +612,7 @@ struct LiveCameraView: View {
     private func trayButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
-                .font(.subheadline.weight(.semibold))
+                .font(.contour(.subheadline, weight: .semibold))
                 .frame(minHeight: 44)
                 .padding(.horizontal, 8)
         }
@@ -725,7 +725,7 @@ struct LiveCameraView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         TextField("What do you want to do?", text: $typedRequest)
-                            .font(.body)
+                            .font(.contour(.body))
                             .focused($typedRequestFocused)
                             .submitLabel(.go)
                             .onSubmit(submitTypedRequest)
@@ -819,7 +819,7 @@ struct LiveCameraView: View {
                 // Not "Next": VoiceOver reads the name out loud, and the
                 // microphone may be open.
                 Text("Move on")
-                    .font(.headline)
+                    .font(.contour(.headline, weight: .semibold))
                     .frame(maxWidth: .infinity, minHeight: 48)
             }
             .buttonStyle(.plain)
@@ -831,7 +831,7 @@ struct LiveCameraView: View {
             // Nor does the hint say the word it listens for.
             .accessibilityHint("Goes on once you've pressed this key. A two-finger double-tap does the same.")
             Text(progress)
-                .font(.headline)
+                .font(.contour(.headline, weight: .semibold))
                 .glassForeground()
         }
         .padding(.horizontal, 24)
@@ -977,7 +977,7 @@ struct LiveCameraView: View {
             if !unlabelledButtons.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Unlabelled buttons")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.contour(.subheadline, weight: .semibold))
                         .glassForeground()
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityHint("Ordered top to bottom, then left to right.")
@@ -985,7 +985,7 @@ struct LiveCameraView: View {
                         ForEach(Array(unlabelledButtons.enumerated()), id: \.element.id) { index, button in
                             selectionButton(button, hint: "Starts finger guidance to this button. The number identifies its place in this list.") {
                                 Text("\(index + 1)")
-                                    .font(.headline.monospacedDigit())
+                                    .font(.contour(.headline, weight: .semibold).monospacedDigit())
                                     .glassForeground()
                                     .frame(minWidth: 32, minHeight: 32)
                             }
@@ -1009,13 +1009,13 @@ struct LiveCameraView: View {
 
     private var transcriptText: Text {
         Text(verbatim: "“\(experience.voiceTranscript)”")
-            .font(.callout)
+            .font(.contour(.callout))
     }
 
     private var messageDetails: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(experience.displayStatus).font(.title3)
+                Text(experience.displayStatus).font(.contour(.title3))
                 if !experience.voiceTranscript.isEmpty { transcriptText }
                 if experience.guiding {
                     GuidanceStatusRow(snapshot: pipeline.guidanceStatus.current)
@@ -1206,7 +1206,7 @@ private struct GuidanceTargetOverlay: View {
 
             let caption = context.resolve(
                 Text(verbatim: marker.title)
-                    .font(.caption.weight(.semibold))
+                    .font(.contour(.caption, weight: .semibold))
                     .foregroundColor(.black)
             )
             let edgeInset: CGFloat = 8

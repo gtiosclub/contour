@@ -22,6 +22,8 @@ struct ContourApp: App {
 
     init() {
         DebugTrace.launch()
+        // Registers the bundled typeface before any text is drawn.
+        _ = ContourFont.isAvailable
         let camera = CameraService(worldTracking: true)
         _camera = State(initialValue: camera)
         // On a phone everything runs for real on the camera. The simulator has
@@ -38,6 +40,7 @@ struct ContourApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(pipeline: pipeline, camera: camera)
+                .font(.contour(.body))
         }
     }
 }

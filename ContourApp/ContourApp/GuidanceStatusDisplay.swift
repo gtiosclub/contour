@@ -118,7 +118,7 @@ struct GuidanceStatusRow: View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Tracking: \(snapshot.source)")
-                    .font(.headline)
+                    .font(.contour(.headline, weight: .semibold))
                 GuidanceStatusDetails(snapshot: snapshot)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -149,6 +149,6 @@ struct GuidanceStatusDetails: View {
             Text(snapshot.message)
                 .foregroundStyle(.secondary)
         }
-        .font(.body)
+        .font(.contour(.body))
     }
 }

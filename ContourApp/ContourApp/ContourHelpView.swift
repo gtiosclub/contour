@@ -11,7 +11,7 @@ struct ContourHelpView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("Scan the whole control panel. Then tap Ask, Type Instead, or Buttons to choose a target.")
-                    .font(.body)
+                    .font(.contour(.body))
                 NavigationLink {
                     LivePracticeView(camera: camera, prepare: preparePractice)
                 } label: {
@@ -24,7 +24,7 @@ struct ContourHelpView: View {
                     Divider().padding(.top, 8)
                     Button(action: developerTools) {
                         Label("Developer Tools", systemImage: "wrench.and.screwdriver")
-                            .font(.callout.weight(.semibold))
+                            .font(.contour(.callout, weight: .semibold))
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .contentShape(Rectangle())
                     }

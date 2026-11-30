@@ -202,7 +202,7 @@ struct LivePracticeView: View {
     private var controlContent: some View {
         VStack(spacing: 10) {
             Text(instruction)
-                .font(.headline)
+                .font(.contour(.headline, weight: .semibold))
                 .multilineTextAlignment(.center)
 
             if phase == .arrived {
@@ -264,7 +264,7 @@ struct LivePracticeView: View {
                 ContourCameraActionIcon(symbol: icon, diameter: primary ? 80 : 48,
                                         fill: primary ? ContourScreenStyle.yellow : nil,
                                         ink: primary ? ContourScreenStyle.ink : .white)
-                Text(title).font(.callout.weight(.semibold))
+                Text(title).font(.contour(.callout, weight: .semibold))
                     .foregroundStyle(primary ? ContourScreenStyle.yellow : .white)
             }
             .multilineTextAlignment(.center)

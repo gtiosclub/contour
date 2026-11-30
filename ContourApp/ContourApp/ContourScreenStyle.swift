@@ -1,4 +1,6 @@
+import CoreText
 import SwiftUI
+import UIKit
 
 enum ContourScreenStyle {
     static let background = Color(white: 0.055)
@@ -6,6 +8,69 @@ enum ContourScreenStyle {
     static let yellow = Color(red: 1, green: 0.82, blue: 0)
     static let ink = Color(red: 0.04, green: 0.06, blue: 0.27)
     static let padding: CGFloat = 24
+}
+
+/// The app's typeface, Atkinson Hyperlegible Next, from the Braille Institute
+/// under the SIL Open Font License (Fonts/OFL.txt). One variable font has every
+/// weight.
+nonisolated enum ContourFont {
+    /// The font's default instance. `Font.weight` moves its weight axis.
+    static let name = "AtkinsonHyperlegibleNext-Regular"
+
+    /// Whether the bundled font can be used. The first read registers it, and
+    /// ContourApp reads it at launch. If it can't, text stays in the system font.
+    static let isAvailable: Bool = {
+        for url in Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: nil) ?? [] {
+            var error: Unmanaged<CFError>?
+            if !CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error) {
+                DebugTrace.log("font.register", ["file": url.lastPathComponent,
+                    "error": error.map { ($0.takeRetainedValue() as Error).localizedDescription }])
+            }
+        }
+        let available = UIFont(name: name, size: 17) != nil
+        if !available { DebugTrace.log("font.unavailable", ["name": name]) }
+        return available
+    }()
+
+    /// Titles use Iosevka Charon (SIL Open Font License, Fonts/OFL-IosevkaCharon.txt),
+    /// as in the design system. Registered with the rest; nil falls back to the body face.
+    static func titleName(bold: Bool) -> String? {
+        _ = isAvailable
+        let name = bold ? "IosevkaCharon-Bold" : "IosevkaCharon-Regular"
+        return UIFont(name: name, size: 17) == nil ? nil : name
+    }
+
+    /// Each text style's size at the default text size, which `relativeTo:`
+    /// scales from just as the system font does.
+    static func size(of style: Font.TextStyle) -> CGFloat {
+        switch style {
+        case .largeTitle: 34
+        case .title: 28
+        case .title2: 22
+        case .title3: 20
+        case .headline, .body: 17
+        case .callout: 16
+        case .subheadline: 15
+        case .footnote: 13
+        case .caption: 12
+        case .caption2: 11
+        @unknown default: 17
+        }
+    }
+}
+
+nonisolated extension Font {
+    /// The app's typeface in a text style, scaled by Dynamic Type like the system
+    /// font. All the app's text comes through here, so a face for titles would
+    /// go here. Title styles use Iosevka Charon. The system's headline is semibold, so pass that to match it.
+    static func contour(_ style: Font.TextStyle, weight: Font.Weight = .regular) -> Font {
+        if [.largeTitle, .title, .title2, .title3].contains(style),
+           let title = ContourFont.titleName(bold: [.semibold, .bold, .heavy, .black].contains(weight)) {
+            return .custom(title, size: ContourFont.size(of: style), relativeTo: style)
+        }
+        guard ContourFont.isAvailable else { return .system(style, weight: weight) }
+        return .custom(ContourFont.name, size: ContourFont.size(of: style), relativeTo: style).weight(weight)
+    }
 }
 
 extension View {
@@ -23,7 +88,7 @@ struct ContourActionStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.headline)
+            .font(.contour(.headline, weight: .semibold))
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity, minHeight: 52)
             .padding(.horizontal, 12)
@@ -45,7 +110,7 @@ struct ContourPageHeader: View {
         HStack(spacing: 10) {
             backButton
             Text(title)
-                .font(.title.bold())
+                .font(.contour(.title, weight: .bold))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
         }
