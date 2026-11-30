@@ -62,10 +62,19 @@ private struct NoFingertipEver: TrackingSource {
     }
 }
 
-/// Lost frames and never ends, like a phone pointed away from the panel.
+/// Lost frames that never end, like a phone pointed away from the panel. One
+/// lost frame alone is ridden out, so they keep coming.
 private struct PanelLostForever: TrackingSource {
     func frames() -> AsyncStream<TrackingFrame> {
-        AsyncStream { $0.yield(.lost(at: Date())) }
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let task = Task {
+                while !Task.isCancelled {
+                    continuation.yield(.lost(at: Date()))
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 }
 
@@ -108,6 +117,11 @@ private final class SentFrames: TrackingSource, @unchecked Sendable {
     private let pair = AsyncStream<TrackingFrame>.makeStream()
     func frames() -> AsyncStream<TrackingFrame> { pair.stream }
     func send(_ frame: TrackingFrame) { pair.continuation.yield(frame) }
+    /// Lost for longer than guidance rides out, so the panel counts as lost:
+    /// these pipelines' clock moves 100 ms a frame, and 300 ms are ridden out.
+    func sendLoss() {
+        for _ in 0..<5 { send(.lost(at: Date())) }
+    }
     func send(fingertip: PanelPoint?) {
         send(TrackingFrame(timestamp: Date(), fingertip: fingertip,
             panel: PanelPose(column0: SIMD4(1,0,0,0), column1: SIMD4(0,1,0,0),
@@ -638,7 +652,7 @@ struct PlanWalkTests {
         let (model, _) = await scanned(tracking: frames, speaker: speaker, reminderDelay: .milliseconds(50))
         model.sayAButton()
         await until { model.guiding }
-        frames.send(.lost(at: Date()))
+        frames.sendLoss()
         await until { speaker.isHolding }
         let stops = speaker.stops
         frames.send(fingertip: PanelPoint(x: 0.95, y: 0.95))
@@ -661,7 +675,7 @@ struct PlanWalkTests {
         let finger = CameraLaunchModel.reminder(for: "No fingertip seen.", inPlan: true)
         await until { speaker.isHolding && speaker.spoken.last == finger }
         let stops = speaker.stops
-        frames.send(.lost(at: Date()))
+        frames.sendLoss()
         await until { !speaker.isHolding }
         #expect(speaker.stops > stops)
         let panel = CameraLaunchModel.reminder(for: ContourPipeline.panelLost, inPlan: true)

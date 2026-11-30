@@ -136,7 +136,7 @@ struct PipelineWiringTests {
         #expect(await engine.received.isEmpty)
     }
 
-    @Test("a brief tracking loss isn't announced, a longer one is announced once")
+    @Test("A loss under 300 ms changes nothing; a longer one goes quiet, then is announced once")
     func lossIsDebounced() async throws {
         let engine = PrintingFeedbackEngine(isPrinting: false)
         let start = Date(timeIntervalSince1970: 1_000)
@@ -148,35 +148,43 @@ struct PipelineWiringTests {
                                            confidence: 1),
                           trackingQuality: .good)
         }
-        // Lost for 0.1 s (a blur), back, then lost for 0.5 s.
+        // Lost for 0.1 s (a hand passing over), back, then lost for 0.5 s.
         let frames = [good(0), .lost(at: at(0.05)), .lost(at: at(0.15)), good(0.2),
-                      .lost(at: at(0.3)), .lost(at: at(0.5)), .lost(at: at(0.7)), .lost(at: at(0.8))]
+                      .lost(at: at(0.3)), .lost(at: at(0.5)), .lost(at: at(0.65)),
+                      .lost(at: at(0.7)), .lost(at: at(0.8))]
         let epoch = ContinuousClock.now
-        let offsets = [0, 50, 150, 200, 300, 500, 700, 800]
+        let offsets = [0, 50, 150, 200, 300, 500, 650, 700, 800]
         var index = 0
-        let pipeline = ContourPipeline(
+        // The status line's gap as each frame comes in, before it's handled.
+        var gaps: [String?] = []
+        var pipeline: ContourPipeline?
+        pipeline = ContourPipeline(
             surfaceUnderstanding: MockSurfaceUnderstanding(),
             tracking: ScriptedFrames(script: frames),
             feedback: engine,
             liveComponents: [],
             guidanceNow: {
+                gaps.append(pipeline?.guidanceGap)
                 defer { index += 1 }
                 return epoch.advanced(by: .milliseconds(offsets[index]))
             }
         )
 
-        await pipeline.guide(to: MockSurfaceMaps.microwaveStartButton)
+        await pipeline?.guide(to: MockSurfaceMaps.microwaveStartButton)
 
         #expect(await engine.outcomes == [.lostTracking])
         let received = await engine.received
-        // One-shot loss playback must not be cancelled by the next lost frame.
-        // The final empty state belongs to session cleanup after the stream ends.
-        try #require(received.count == 8)
-        for index in [1, 2, 4, 5, 7] {
-            #expect(received[index].vector == nil && received[index].outcome == nil)
-        }
-        #expect(received[0].vector != nil && received[3].vector != nil)
-        #expect(received[6].outcome == .lostTracking)
+        // Nothing is presented while a loss is under 300 ms, so what was playing
+        // goes on. One-shot loss playback must not be cancelled by the next lost
+        // frame. The final empty state belongs to session cleanup.
+        try #require(received.count == 5)
+        #expect(received[0].vector != nil && received[1].vector != nil)
+        #expect(received[2].vector == nil && received[2].outcome == nil)
+        #expect(received[3].outcome == .lostTracking)
+        #expect(received[4].vector == nil && received[4].outcome == nil)
+        // "Panel lost." shows only once the loss has lasted 300 ms.
+        #expect(gaps == [nil, nil, nil, nil, nil, nil, nil, ContourPipeline.panelLost, ContourPipeline.panelLost])
+        #expect(pipeline?.guidanceGap == ContourPipeline.panelLost)
     }
 
     @Test("Usable AR prediction guides normally and a missing finger stays quiet")
@@ -206,21 +214,28 @@ struct PipelineWiringTests {
     func lossCannotOutliveSession(replace: Bool, announceBeforeStop: Bool) async throws {
         let source = ControlledFrames()
         let engine = LossFeedback()
-        let clock = LossTestClock()
+        // One reading per frame handled: the good frame, a lost frame that is
+        // ridden out, one 399 ms later that goes quiet, and one at 500 ms.
+        let epoch = ContinuousClock.now
+        let offsets = [0, 100, 499, 600]
+        var reads = 0
         let pipeline = ContourPipeline(surfaceUnderstanding: MockSurfaceUnderstanding(),
             tracking: source, feedback: engine, liveComponents: [],
-            guidanceNow: { clock.now })
+            guidanceNow: {
+                defer { reads += 1 }
+                return epoch.advanced(by: .milliseconds(offsets[min(reads, offsets.count - 1)]))
+            })
         let guiding = Task { await pipeline.guide(to: MockSurfaceMaps.microwaveStartButton) }
         await source.waitForSubscription()
         source.send(TrackingFrame(timestamp: Date(), fingertip: PanelPoint(x: 0.1, y: 0.1),
             panel: PanelPose(column0: SIMD4(1,0,0,0), column1: SIMD4(0,1,0,0),
                 column2: SIMD4(0,0,1,0), column3: SIMD4(0,0,0,1), confidence: 1), trackingQuality: .good))
         await engine.waitForCount(1)
-        clock.offset = .milliseconds(100)
+        // The first lost frame presents nothing; the second, 399 ms on, is quiet.
+        source.send(.lost(at: Date()))
         source.send(.lost(at: Date()))
         await engine.waitForCount(2)
         if announceBeforeStop {
-            clock.offset = .milliseconds(500)
             source.send(.lost(at: Date()))
             await engine.waitForCount(3)
         }
@@ -233,7 +248,6 @@ struct PipelineWiringTests {
             await pipeline.stopGuidance()
         }
         await guiding.value
-        clock.offset = .seconds(2)
         source.send(.lost(at: Date()))
         source.finish()
         let received = await engine.received
@@ -286,7 +300,9 @@ struct PipelineWiringTests {
             })
         await pipeline.guide(to: MockSurfaceMaps.microwaveStartButton)
         let received = await engine.received
-        #expect(received.count == 26)
+        // A lost frame under 300 ms presents nothing, so Stop. Hold here. plays on.
+        #expect(received.count == (reason == 1 ? 25 : 26))
+        #expect(reason != 1 || received.allSatisfy { $0.vector == .onTarget })
         #expect(received.last?.outcome == .arrived)
         #expect(received.dropLast().allSatisfy { $0.outcome != .arrived })
     }
@@ -461,12 +477,4 @@ private actor LossFeedback: FeedbackEngine {
 // Scripted sessions own no hardware; the app still exercises retirement.
 private extension ScriptedPrediction {
     func stop() async {}
-}
-
-
-@MainActor
-private final class LossTestClock {
-    private let epoch = ContinuousClock.now
-    var offset = Duration.zero
-    var now: ContinuousClock.Instant { epoch.advanced(by: offset) }
 }

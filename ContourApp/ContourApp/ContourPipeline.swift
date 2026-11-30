@@ -355,9 +355,10 @@ final class ContourPipeline {
     /// guidance policy has an owner. See MockGuidance.swift.
     ///
     /// An outcome is presented once, not on every frame it stays true. Losing
-    /// the panel quiets feedback immediately and is announced after 0.4 s, then guidance
-    /// picks up again when it's back. Arriving ends the session, and so does a
-    /// panel the tracker can't follow at all, which leaves `trackingError` set.
+    /// the panel for under 0.3 s changes nothing; longer quiets feedback and is
+    /// announced at 0.4 s, then guidance picks up again when it's back. Arriving
+    /// ends the session, and so does a panel the tracker can't follow at all,
+    /// which leaves `trackingError` set.
     /// Any ending but arrival stops the vibration.
     func guide(to target: SurfaceMap.Button) async {
         guidanceArrived = false
@@ -447,18 +448,24 @@ final class ContourPipeline {
                 cannotTrack = true
                 break
             }
-            let gap = Self.gap(in: frame)
-            if gap != guidanceGap { guidanceGap = gap }
             // MockGuidance's immediate arrival is only a geometric candidate.
             // This policy is the sole authority that can confirm the dwell.
             let now = guidanceNow()
             let state = arrivalHold.update(arrivalCandidate(for: frame, target: target), at: now)
+            let decision = loss.update(isUsable: state.outcome != .lostTracking, at: now)
+            // A hand passing over the panel loses it for a few frames. Treat them
+            // as frames that never came, as when the phone is busy: what's playing
+            // and the status line stay as they were. The hold above has still
+            // started over, as for any lost frame.
+            guard decision != .ridingOut else { continue }
+            let gap = Self.gap(in: frame)
+            if gap != guidanceGap { guidanceGap = gap }
 
-            switch loss.update(isUsable: state.outcome != .lostTracking, at: now) {
+            switch decision {
             case .quiet:
                 await feedback.present(GuidanceState(timestamp: frame.timestamp, vector: nil))
                 continue
-            case .holdingLoss:
+            case .ridingOut, .holdingLoss:
                 continue
             case .announceLoss, .resume:
                 break

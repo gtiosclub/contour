@@ -1,10 +1,14 @@
 import Foundation
 
-/// One loss episode per guidance loop. Only the announcement is delayed;
-/// unusable frames quiet feedback immediately. No timer outlives the loop.
+/// One loss episode per guidance loop. A loss shorter than `grace` is ridden out
+/// as if its frames never came; after that, unusable frames quiet feedback, and
+/// the loss is announced at `announcementDelay`. No timer outlives the loop.
 struct GuidanceLossEpisode {
     enum Decision: Equatable {
         case resume
+        /// Lost for less than `grace`, like a hand passing over the panel. Leave
+        /// what's playing and the status line as they are.
+        case ridingOut
         case quiet
         case announceLoss
         /// Spatial output is already stopped. Leave the one-shot loss effect
@@ -14,6 +18,9 @@ struct GuidanceLossEpisode {
 
     private var began: ContinuousClock.Instant?
     private var announced = false
+    /// Under the announcement, and under the 500 ms that feedback and the
+    /// arrival hold already allow with no frame at all.
+    private let grace: Duration = .milliseconds(300)
     private let announcementDelay: Duration = .milliseconds(400)
 
     mutating func update(isUsable: Bool, at now: ContinuousClock.Instant) -> Decision {
@@ -23,14 +30,15 @@ struct GuidanceLossEpisode {
         }
         guard let began else {
             self.began = now
-            return .quiet
+            return .ridingOut
         }
         if announced { return .holdingLoss }
-        if began.duration(to: now) >= announcementDelay {
+        let lasted = began.duration(to: now)
+        if lasted >= announcementDelay {
             announced = true
             return .announceLoss
         }
-        return .quiet
+        return lasted < grace ? .ridingOut : .quiet
     }
 
     mutating func reset() {
