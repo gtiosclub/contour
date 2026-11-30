@@ -427,8 +427,8 @@ enum SyntheticPanel {
     ///
     /// `below` replaces the word Start, `outlined` draws a key box around each label,
     /// and `height` cuts the frame off short.
-    static func keypadPhoto(below: String? = "Start", outlined: Bool = false,
-                            height: Int = 1280) throws -> (photo: PanelPhoto, keys: [Character: ImagePoint]) {
+    static func keypadPhoto(below: String? = "Start", outlined: Bool = false, height: Int = 1280,
+                            besideZero: (left: String, right: String) = ("Clock", "Timer")) throws -> (photo: PanelPhoto, keys: [Character: ImagePoint]) {
         let canvas = PixelSize(width: 720, height: height)
         let ctx = try context(canvas, background: CGColor(gray: 0.3, alpha: 1))
         ctx.translateBy(x: 0, y: CGFloat(canvas.height))
@@ -439,7 +439,7 @@ enum SyntheticPanel {
         var keys: [Character: ImagePoint] = [:]
         let rows: [(y: CGFloat, labels: [(column: CGFloat, text: String)])] = [
             (420, [(0, "1"), (1, "2"), (2, "3")]), (490, [(0, "4"), (1, "5"), (2, "6")]),
-            (560, [(0, "7"), (1, "8"), (2, "9")]), (630, [(0, "Clock"), (1, "0"), (2, "Timer")]),
+            (560, [(0, "7"), (1, "8"), (2, "9")]), (630, [(0, besideZero.left), (1, "0"), (2, besideZero.right)]),
             (760, below.map { [(2, $0)] } ?? []),
         ]
         for row in rows {

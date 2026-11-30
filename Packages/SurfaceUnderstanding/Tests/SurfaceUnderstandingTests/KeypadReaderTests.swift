@@ -72,6 +72,59 @@ func badReadIsDropped() throws {
     expectClose(found.centre(of: "7"), x: 200, y: 600)
 }
 
+@Test("a stray digit far off the grid, like an icon read as a 9, can't take the good digits with it")
+func strayFarOffIsDropped() throws {
+    // newmw_2 with its panel outlined by hand: the tiles read 2, 4, 5, 6 and 7 on
+    // the keypad, and the time Defrost icon, far above it, as a 9. Dropping the
+    // worst digit and fitting again dropped good ones and found no grid.
+    let read: [Character: CGPoint] = [
+        "2": CGPoint(x: 865, y: 1061), "4": CGPoint(x: 706, y: 1193), "5": CGPoint(x: 862, y: 1192),
+        "6": CGPoint(x: 1019, y: 1192), "7": CGPoint(x: 703, y: 1324), "9": CGPoint(x: 714, y: 643),
+    ]
+    let found = try #require(KeypadReader.fit(read))
+    #expect(found.read == Set("24567"))
+    #expect(found.isKeypad(in: CGSize(width: 1500, height: 2000)))
+    expectClose(found.centre(of: "9"), x: 1016.09, y: 1323.09)
+    expectClose(found.centre(of: "0"), x: 856.83, y: 1454.83)
+}
+
+@Test("and a box over a scratch that read as that 5 gives way to the grid's 5, however sure it was")
+func scratchGivesWayToTheGrid() throws {
+    let size = CGSize(width: 1500, height: 2000)
+    let words = [word("2", x: 865, y: 1061), word("4", x: 706, y: 1193), word("5", x: 862, y: 1192),
+                 word("6", x: 1019, y: 1192), word("7", x: 703, y: 1324), word("9", x: 714, y: 643)]
+    let found = try #require(KeypadReader.keypad(in: words, size: size))
+    let keys = try #require(KeypadReader.keyButtons(of: found, size: size, panel: .fullFrame))
+    // Where the scan put it: 43 px left of the printed 5 and 60 px above it.
+    let scratch = SurfaceMap.Button(label: "5", bounds: PanelRect(x: 789.0 / 1500, y: 1118.0 / 2000, width: 60.0 / 1500, height: 28.0 / 2000),
+                                    confidence: 1)
+    let map = SurfaceMap(buttons: KeypadReader.merging(keys, into: [scratch]), confidence: 1)
+    let five = try #require(TargetMatcher().match("five", in: map)?.button)
+    #expect(five.id == keys.first { $0.label == "5" }?.id)
+    #expect(abs(five.bounds.center.x - 862.0 / 1500) < 0.01 && abs(five.bounds.center.y - 1192.0 / 2000) < 0.01)
+}
+
+@Test("strays can't make up the five: four good digits and two strays are no grid")
+func straysDontMakeUpTheFive() {
+    var words = keypad("2467")
+    words += [word("9", x: 210, y: 120), word("1", x: 600, y: 900)]
+    #expect(grid(words) == nil)
+}
+
+@Test("two grids that each fit as many digits but disagree are a guess, so neither")
+func twoGridsAreAGuess() {
+    // 2, 5, 8 and 0 run down one column. The 4 fits a keypad 60 px a column
+    // across, the 6 one 120 px across, and nothing fits both.
+    let read: [Character: CGPoint] = [
+        "2": CGPoint(x: 260, y: 500), "5": CGPoint(x: 260, y: 550), "8": CGPoint(x: 260, y: 600), "0": CGPoint(x: 260, y: 650),
+        "4": CGPoint(x: 200, y: 550), "6": CGPoint(x: 380, y: 550),
+    ]
+    #expect(KeypadReader.fit(read) == nil)
+    // Either alone is a keypad.
+    #expect(KeypadReader.fit(read.filter { $0.key != "6" })?.read == Set("24580"))
+    #expect(KeypadReader.fit(read.filter { $0.key != "4" })?.read == Set("25680"))
+}
+
 @Test("the fit gives the same answer as the prototype on a real frame's digits")
 func matchesThePrototype() throws {
     // Frame 42's digits as read by the tiles. gridfit.py drops the 7 and fills it.
@@ -239,6 +292,18 @@ func misreadsGoWordsStay() throws {
     #expect(merged.map(\.id) == kept.map(\.id) + keys.map(\.id))
 }
 
+@Test("a digit off the keypad goes too, with marks around it and however sure it was, but times stay")
+func digitsOffTheKeypadGo() throws {
+    let keys = try panelKeys()
+    let time = box("1:35", x: 0.9, y: 0.05)
+    // A Defrost icon read as ¡0, and scratches read as 5. and (5.
+    let strays = [box("¡0", x: 0.9, y: 0.3), box("5.", x: 0.95, y: 0.95), box("(5", x: 0.9, y: 0.6), box(" 7 ", x: 0.9, y: 0.8)]
+    let merged = KeypadReader.merging(keys, into: [time] + strays)
+    #expect(merged.map(\.id) == [time.id] + keys.map(\.id))
+    let map = SurfaceMap(buttons: merged, confidence: 1)
+    #expect(TargetMatcher().match("zero", in: map)?.button.id == keys.first { $0.label == "0" }?.id)
+}
+
 @Test("digits are found by digit and by name once they're on the map")
 func digitsAreMatchable() throws {
     let map = SurfaceMap(buttons: KeypadReader.merging(try panelKeys(), into: [box("Add 30 Sec", x: 0.9, y: 0.7)]), confidence: 1)
@@ -393,6 +458,28 @@ func startCrops() {
     #expect(low.startCrops(in: frame).allSatisfy { $0.maxY <= frame.height })
 }
 
+@Test("the bottom row's crop holds the 0 with a key either side of it, and stays on the image")
+func bottomRowCrop() throws {
+    let crop = try #require(startGrid.bottomRowCrop(in: frame).first)
+    #expect(startGrid.bottomRowCrop(in: frame).count == 1)
+    // Stop, 0 and Start on the Demo Day microwave sit a little below a whole row.
+    for column in [0.0, 1, 2] {
+        #expect(crop.contains(startGrid.point(column: column, row: 3.2)))
+        #expect(crop.contains(startGrid.point(column: column, row: 3)))
+    }
+    #expect(!crop.contains(startGrid.centre(of: "9")) && !crop.contains(startGrid.centre(of: "8")))
+    let bottom = KeypadReader.Grid(origin: CGPoint(x: 200, y: 1100), columnStep: CGVector(dx: 60, dy: 0),
+                                   rowStep: CGVector(dx: 0, dy: 50), read: Set("123456789"))
+    #expect(bottom.bottomRowCrop(in: frame).allSatisfy { CGRect(origin: .zero, size: frame).contains($0) })
+}
+
+@Test("Start beside the 0 is Start, and Stop on the other side isn't")
+func startBesideTheZero() {
+    let start = word("Start", x: 320, y: 660)
+    #expect(KeypadReader.startWord(in: [word("Stop", x: 200, y: 660), word("0", x: 260, y: 650), start], grid: startGrid) == start)
+    #expect(KeypadReader.startWord(in: [word("Stop", x: 200, y: 660), word("0", x: 260, y: 650)], grid: startGrid) == nil)
+}
+
 @Test("a keypad at the very bottom of the frame has no Start crop off the image")
 func noStartCropOffTheImage() {
     let bottom = KeypadReader.Grid(origin: CGPoint(x: 200, y: 1100), columnStep: CGVector(dx: 60, dy: 0),
@@ -405,6 +492,58 @@ func noStartCropOffTheImage() {
 }
 
 // MARK: - Time Cook
+
+// MARK: - Naming boxes
+
+/// A box on the panel around (x, y) pixels of `frame`, 80 x 40.
+private func box(px x: Double, _ y: Double, _ label: String? = nil) -> SurfaceMap.Button {
+    SurfaceMap.Button(label: label, bounds: PanelRect(x: (x - 40) / 720, y: (y - 20) / 1280, width: 80.0 / 720, height: 40.0 / 1280),
+                      confidence: 1)
+}
+
+private func named(_ buttons: [SurfaceMap.Button], _ words: [LabelReader.Word]) -> [SurfaceMap.Button] {
+    KeypadReader.naming(buttons, with: words, size: frame, panel: .fullFrame)
+}
+
+@Test("an unlabelled box takes the tile words inside it, each read once, and keeps its place")
+func unlabelledBoxIsNamed() {
+    let clock = box(px: 100, 1000)
+    // Three tiles read it, one cut down by its edge.
+    let result = named([clock], [word("Clock", x: 100, y: 1000, width: 40), word("Clock", x: 102, y: 1001, width: 40),
+                                 word("Cloc", x: 96, y: 1000, width: 30)])
+    #expect(result.map(\.label) == ["Clock"])
+    #expect(result[0].id == clock.id && result[0].bounds == clock.bounds && result[0].confidence == clock.confidence)
+    #expect(named([box(px: 100, 1000)], [word("Power", x: 82, y: 1000, width: 36), word("Level", x: 122, y: 1000, width: 36)])
+        .map(\.label) == ["Power Level"])
+}
+
+@Test("a name the tiles read never makes a digit, Start, Stop or Time Cook",
+      arguments: ["2", "10:33", "12", "Start", "START", "Stat", "tart", "Starts", "Stop", "Stor", "Time", "Cook"])
+func notNamed(text: String) {
+    #expect(named([box(px: 100, 1000)], [word(text, x: 100, y: 1000, width: 40)]).map(\.label) == [nil])
+}
+
+@Test("labels that don't belong together are a frame, a name another button has is a tie, and the rest is left alone")
+func namingLeavesTheRest() {
+    // Two labels a row apart in one tall box: a frame around two keys.
+    let tall = SurfaceMap.Button(label: nil, bounds: PanelRect(x: 60.0 / 720, y: 980.0 / 1280, width: 80.0 / 720, height: 90.0 / 1280),
+                                 confidence: 1)
+    #expect(named([tall], [word("Popcorn", x: 100, y: 1000, width: 50), word("Beverage", x: 100, y: 1060, width: 56)])
+        .map(\.label) == [nil])
+    // Clock is already on the map, so a second Clock would make "clock" a tie.
+    let printed = box(px: 400, 1000, "Clock")
+    #expect(named([box(px: 100, 1000), printed], [word("Clock", x: 100, y: 1000, width: 40)]).map(\.label) == [nil, "Clock"])
+    // Two boxes reading the same word: only the first gets it.
+    #expect(named([box(px: 100, 1000), box(px: 100, 1100)], [word("Sound", x: 100, y: 1000, width: 40), word("Sound", x: 100, y: 1100, width: 40)])
+        .map(\.label) == ["Sound", nil])
+    // Scraps of glare and scratches, as the Demo Day photos read them.
+    #expect(named([box(px: 100, 1000)], [word("fog", x: 100, y: 1000, width: 24)]).map(\.label) == [nil])
+    #expect(named([box(px: 100, 1000)], [word("le", x: 84, y: 1000, width: 14), word("befre", x: 108, y: 1000, width: 30)])
+        .map(\.label) == [nil])
+    // A labelled box keeps its label, and a word in no box adds nothing.
+    let popcorn = box(px: 100, 1000, "Popcorn")
+    #expect(named([popcorn], [word("Beverage", x: 100, y: 1000, width: 40), word("Sound", x: 600, y: 200, width: 40)]) == [popcorn])
+}
 
 /// On `startGrid` the 9 is at (320, 600), so this is the key below it. Lines 20 apart.
 private func stacked(_ first: String = "Time", _ second: String = "Cook", x: Double = 320, y: Double = 690) -> [LabelReader.Word] {
@@ -926,13 +1065,13 @@ func cropCutsOffDelay() async throws {
         calls.add()
         switch calls.value {
         case 1...9: return try await LabelReader.recognize(image, level: level)
-        case 11: return try await LabelReader.recognize(start, level: level)
+        case 12: return try await LabelReader.recognize(start, level: level)
         default: return []
         }
     }, panelLimit: .seconds(60), readLimit: .seconds(60), startLimit: .seconds(20))
 
     let reading = try await reader.read(in: photo, panel: .fullFrame, adding: [])
-    #expect(calls.value == 13)
+    #expect(calls.value == 14)
     #expect(reading.added)
     #expect(TargetMatcher().match("start", in: SurfaceMap(buttons: reading.buttons, confidence: 1)) == nil)
 }
@@ -1019,20 +1158,20 @@ func stuckTimeCookCropKeepsTheDigits() async throws {
     let (photo, _) = try SyntheticPanel.keypadPhoto(below: nil)
     guard try await accurateWorks(on: photo) else { return }
 
-    // Nine panel tiles, three Start crops that read nothing, then the Time Cook crop.
+    // Nine panel tiles, four Start crops that read nothing, then the Time Cook crop.
     let calls = CallCount()
     let reader = KeypadReader(recognizer: { image, level in
         calls.add()
         switch calls.value {
         case 1...9: return try await LabelReader.recognize(image, level: level)
-        case 13: return try await stuck(image, level)
+        case 14: return try await stuck(image, level)
         default: return []
         }
     }, panelLimit: .seconds(60), readLimit: .seconds(60), timeCookLimit: .milliseconds(100))
     let started = ContinuousClock.now
     let reading = try await reader.read(in: photo, panel: .fullFrame, adding: [])
 
-    #expect(calls.value == 13)
+    #expect(calls.value == 14)
     #expect(reading.added)
     #expect(reading.buttons.compactMap(\.label).sorted() == (0...9).map(String.init))
     #expect(started.duration(to: .now) < .seconds(15))
@@ -1074,7 +1213,7 @@ func noTimeCookCropWithoutTheTime() async throws {
     }, panelLimit: .seconds(60), readLimit: .seconds(60), timeCookLimit: .seconds(31))
     let reading = try await reader.read(in: photo, panel: .fullFrame, adding: [])
 
-    #expect(calls.value == 12)
+    #expect(calls.value == 13)
     #expect(reading.added)
 }
 
@@ -1103,7 +1242,7 @@ func startInTheTimeCookCrop() async throws {
     let (photo, _) = try SyntheticPanel.keypadPhoto(below: nil)
     guard try await accurateWorks(on: photo) else { return }
 
-    // Nine panel tiles, three Start crops that read nothing, then the Time Cook
+    // Nine panel tiles, four Start crops that read nothing, then the Time Cook
     // crop, which reads a Start like the one printed under the 9.
     let start = try #require(try SyntheticPanel.keypadPhoto().photo.cgImage().cropping(to: CGRect(x: 360, y: 686, width: 180, height: 140)))
     let calls = CallCount()
@@ -1111,19 +1250,55 @@ func startInTheTimeCookCrop() async throws {
         calls.add()
         switch calls.value {
         case 1...9: return try await LabelReader.recognize(image, level: level)
-        case 13: return try await LabelReader.recognize(start, level: level)
+        case 14: return try await LabelReader.recognize(start, level: level)
         default: return []
         }
     }, panelLimit: .seconds(60), readLimit: .seconds(60), timeCookLimit: .seconds(20))
     let reading = try await reader.read(in: photo, panel: .fullFrame, adding: [])
 
-    #expect(calls.value == 13)
+    #expect(calls.value == 14)
     #expect(reading.added)
     let found = try #require(TargetMatcher().match("start", in: SurfaceMap(buttons: reading.buttons, confidence: 1))?.button)
     // Under the 9 (450, 560) and below Timer (450, 630).
     #expect(abs(found.bounds.center.x - 450.0 / 720) < 0.05)
     #expect(found.bounds.center.y > 630.0 / 1280 && found.bounds.center.y < 780.0 / 1280)
     #expect(!reading.buttons.contains { $0.label == "Time Cook" })
+}
+
+@Test("Start beside the 0, missed by the panel tiles, is read in the bottom row's crop, and the crops below aren't needed",
+      .enabled(if: TextRecognitionCheck.works, TextRecognitionCheck.skipReason),
+      TextRecognitionCheck.timeLimit)
+func startInTheBottomRowCrop() async throws {
+    let (photo, _) = try SyntheticPanel.keypadPhoto(below: nil, besideZero: ("Stop", "Sound"))
+    guard try await accurateWorks(on: photo) else { return }
+
+    // The tiles read a panel with nothing beside the 0 that could be Start, as a
+    // smudge leaves it. The bottom row's crop reads Stop, 0, Start, the Demo Day
+    // microwave's row, cut from the same place on another photo.
+    let row = KeypadReader.Grid(origin: CGPoint(x: 270, y: 420), columnStep: CGVector(dx: 90, dy: 0),
+                                rowStep: CGVector(dx: 0, dy: 70), read: Set("1234567890"))
+    let crop = try #require(row.bottomRowCrop(in: CGSize(width: 720, height: 1280)).first)
+    let besideZero = try #require(try SyntheticPanel.keypadPhoto(below: nil, besideZero: ("Stop", "Start")).photo.cgImage()
+        .cropping(to: crop))
+    let calls = CallCount()
+    let reader = KeypadReader(recognizer: { image, level in
+        calls.add()
+        switch calls.value {
+        case 1...9: return try await LabelReader.recognize(image, level: level)
+        case 10: return try await LabelReader.recognize(besideZero, level: level)
+        default: return []
+        }
+    }, panelLimit: .seconds(60), readLimit: .seconds(60), startLimit: .seconds(20), timeCookLimit: .seconds(20))
+    let reading = try await reader.read(in: photo, panel: .fullFrame, adding: [])
+
+    // Nine tiles, the bottom row, then only the box under the 9, for Time Cook.
+    #expect(calls.value == 11)
+    #expect(reading.added)
+    let found = try #require(TargetMatcher().match("start", in: SurfaceMap(buttons: reading.buttons, confidence: 1))?.button)
+    // Beside the 0 (360, 630), where Start is printed (450, 630).
+    #expect(abs(found.bounds.center.x - 450.0 / 720) < 0.03 && abs(found.bounds.center.y - 630.0 / 1280) < 0.03)
+    #expect(TargetMatcher().match("stop", in: SurfaceMap(buttons: reading.buttons, confidence: 1)) == nil,
+            "Stop isn't made a key this way")
 }
 
 // MARK: - Recorded camera frames

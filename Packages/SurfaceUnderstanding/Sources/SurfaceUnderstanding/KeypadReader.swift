@@ -14,7 +14,8 @@
 //  Anything else leaves the map exactly as it was.
 //
 //  Start and Time Cook get the same treatment once there's a keypad to measure
-//  from, since a cook time isn't typed without them.
+//  from, since a cook time isn't typed without them. So do unlabelled boxes off
+//  the keypad: the tiles' words name them where the panel's one read didn't.
 //
 //  Words and grids here are in pixels of the upright image, until the buttons
 //  are built. See Packages/ContourCore/COORDINATES.md.
@@ -32,8 +33,8 @@ struct KeypadReader: Sendable {
     /// How long the panel tiles and the whole read may take before the answer is dropped.
     var panelLimit: Duration = .seconds(2)
     var readLimit: Duration = .seconds(4)
-    /// How long the three Start crops, and then the box under the 9, may take.
-    /// They're extra, so they can't cost the rest.
+    /// How long the Start crops, and then the box under the 9, may take. They're
+    /// extra, so they can't cost the rest.
     var startLimit: Duration = .seconds(1)
     var timeCookLimit: Duration = .milliseconds(300)
 
@@ -90,10 +91,13 @@ struct KeypadReader: Sendable {
             // don't cost the digits, and each is only read if the read's cap can spare
             // that time twice over. Their caps race the read's, and a timer can fire
             // late: a Start cap due 0.1 s before the read's lost to it in a test.
+            // Beside the 0 first, then below the keypad, until one reads Start.
             if needsStart, Self.startWord(in: words, grid: grid) == nil,
                self.readLimit - started.duration(to: .now) > self.startLimit * 2 {
-                words += await self.extraWords(in: image, tiles: grid.startCrops(in: size), scale: 2 * enlargement,
-                                               within: self.startLimit)
+                let read = words
+                words += await self.extraWords(in: image, tiles: grid.bottomRowCrop(in: size) + grid.startCrops(in: size),
+                                               scale: 2 * enlargement, within: self.startLimit,
+                                               until: { Self.startWord(in: read + $0, grid: grid) != nil })
             }
             // The box under the 9, for either key.
             if needsTimeCook && Self.timeCookLabel(in: words, grid: grid) == nil
@@ -108,6 +112,7 @@ struct KeypadReader: Sendable {
             if needsTimeCook, let label = Self.timeCookLabel(in: words, grid: grid) {
                 merged = Self.addingTimeCook(on: label, to: merged, size: size, panel: panel)
             }
+            merged = Self.naming(merged, with: words, size: size, panel: panel)
             return Reading(buttons: merged, digitsRead: digitsRead, stage: stage, fit: true, added: true)
         }
     }
@@ -161,9 +166,22 @@ struct KeypadReader: Sendable {
         return words
     }
 
-    /// The words in `tiles`, or none if they can't be read within `limit`.
-    private func extraWords(in image: CGImage, tiles: [CGRect], scale: Double, within limit: Duration) async -> [LabelReader.Word] {
-        (try? await Self.within(limit) { try await self.words(in: image, tiles: tiles, scale: scale) }) ?? []
+    /// The words in `tiles`, read one tile at a time until `limit` runs out or
+    /// `enough` says so. The tile that runs out of time is dropped, and so are the
+    /// ones after it, but the ones before it count.
+    private func extraWords(in image: CGImage, tiles: [CGRect], scale: Double, within limit: Duration,
+                            until enough: ([LabelReader.Word]) -> Bool = { _ in false }) async -> [LabelReader.Word] {
+        let started = ContinuousClock.now
+        var words: [LabelReader.Word] = []
+        for tile in tiles {
+            let left = limit - started.duration(to: .now)
+            guard left > .zero,
+                  let read = try? await Self.within(left, { try await self.words(in: image, tiles: [tile], scale: scale) })
+            else { break }
+            words += read
+            if enough(words) { break }
+        }
+        return words
     }
 
     private static func enlarged(_ image: CGImage, tile: CGRect, by scale: Double) throws -> CGImage {
@@ -296,6 +314,17 @@ struct KeypadReader: Sendable {
             }.filter { !$0.isEmpty }
         }
 
+        /// One wide box along the 0's row, where the Demo Day microwave has Stop and
+        /// Start on either side of the 0. That row sits a little apart from the rest,
+        /// so the box is centred a fifth of a row lower and reaches half a row either way.
+        func bottomRowCrop(in size: CGSize) -> [CGRect] {
+            let centre = point(column: 1, row: 3.2)
+            let width = 3.6 * hypot(columnStep.dx, columnStep.dy), height = 1.4 * hypot(rowStep.dx, rowStep.dy)
+            let crop = CGRect(x: centre.x - width / 2, y: centre.y - height / 2, width: width, height: height)
+                .intersection(CGRect(origin: .zero, size: size)).integral
+            return crop.isEmpty ? [] : [crop]
+        }
+
         /// The box under the 9 where the one microwave we have frames of prints Time
         /// Cook, and where many keypads have Start. Read for either key. Elsewhere it
         /// reads nothing useful, and that only costs the one read.
@@ -332,27 +361,59 @@ struct KeypadReader: Sendable {
         return sorted.count.isMultiple(of: 2) ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle]
     }
 
-    /// The grid through `read`. While any digit is more than 0.15 of a cell off it,
-    /// on each axis's own step, drops the worst one and fits again. Needs five.
+    /// The grid through the most digits of `read` that sit on one: each within
+    /// 0.15 of a cell of it, on each axis's own step. Needs five.
+    ///
+    /// Every set of five or more is tried, largest first, which is at most 638
+    /// small fits for ten digits. Dropping the worst digit and fitting again went
+    /// wrong when one stray was far off, like a Defrost icon read as a 9: it pulled
+    /// the fit so far that good digits looked worst and went first. Two sets that
+    /// fit as many digits but put a key half a cell or more apart are a guess, so
+    /// that's no grid.
     static func fit(_ read: [Character: CGPoint]) -> Grid? {
-        var read = read
-        while read.count >= 5 {
-            let x = plane(through: read.mapValues(\.x)), y = plane(through: read.mapValues(\.y))
-            let grid = Grid(origin: CGPoint(x: x[0], y: y[0]),
-                            columnStep: CGVector(dx: x[1], dy: y[1]), rowStep: CGVector(dx: x[2], dy: y[2]),
-                            read: Set(read.keys))
-
-            let columnLength = hypot(grid.columnStep.dx, grid.columnStep.dy)
-            let rowLength = hypot(grid.rowStep.dx, grid.rowStep.dy)
-            let errors = read.map { digit, point in
-                let key = grid.centre(of: digit)
-                return (digit: digit, cells: hypot((point.x - key.x) / columnLength, (point.y - key.y) / rowLength))
+        let digits = read.keys.sorted()
+        guard digits.count >= 5 else { return nil }
+        for count in stride(from: digits.count, through: 5, by: -1) {
+            let fits = combinations(of: digits, taking: count).compactMap { subset in
+                grid(through: read.filter { subset.contains($0.key) })
             }
-            let worst = errors.max { $0.cells < $1.cells }!
-            if worst.cells <= 0.15 { return grid }
-            read[worst.digit] = nil
+            guard let best = fits.min(by: { $0.worst < $1.worst }) else { continue }
+            let length = hypot(best.grid.columnStep.dx, best.grid.columnStep.dy)
+            let height = hypot(best.grid.rowStep.dx, best.grid.rowStep.dy)
+            let agree = fits.allSatisfy { other in
+                layout.keys.allSatisfy { digit in
+                    let a = best.grid.centre(of: digit), b = other.grid.centre(of: digit)
+                    return hypot((a.x - b.x) / length, (a.y - b.y) / height) < 0.5
+                }
+            }
+            return agree ? best.grid : nil
         }
         return nil
+    }
+
+    /// The least-squares grid through `read`, if every digit is within 0.15 of a
+    /// cell of it, with the furthest one's distance.
+    private static func grid(through read: [Character: CGPoint]) -> (grid: Grid, worst: CGFloat)? {
+        let x = plane(through: read.mapValues(\.x)), y = plane(through: read.mapValues(\.y))
+        let grid = Grid(origin: CGPoint(x: x[0], y: y[0]),
+                        columnStep: CGVector(dx: x[1], dy: y[1]), rowStep: CGVector(dx: x[2], dy: y[2]),
+                        read: Set(read.keys))
+        let columnLength = hypot(grid.columnStep.dx, grid.columnStep.dy)
+        let rowLength = hypot(grid.rowStep.dx, grid.rowStep.dy)
+        guard columnLength > 0, rowLength > 0 else { return nil }
+        let worst = read.map { digit, point in
+            let key = grid.centre(of: digit)
+            return hypot((point.x - key.x) / columnLength, (point.y - key.y) / rowLength)
+        }.max()!
+        return worst <= 0.15 ? (grid, worst) : nil
+    }
+
+    /// Every way to pick `count` of `items`, in order.
+    private static func combinations<T>(of items: [T], taking count: Int) -> [[T]] {
+        guard count > 0 else { return [[]] }
+        guard items.count >= count else { return [] }
+        let rest = Array(items.dropFirst())
+        return combinations(of: rest, taking: count - 1).map { [items[0]] + $0 } + combinations(of: rest, taking: count)
     }
 
     /// The least-squares `[a, b, c]` for `a + b·column + c·row ≈ value`. Five or
@@ -416,13 +477,16 @@ struct KeypadReader: Sendable {
 
     /// `keys` take over from what the scan found for them.
     ///
-    /// Any digit label goes, since the grid replaces it. In a key's cell, so does an
-    /// unlabelled box, which is that key seen again; a misread of the digit, which
-    /// has no word in it; and Start, which a box there took from the key below it.
-    /// Any other word stays: Memory under the 0 is printed on that key.
+    /// Any digit label goes, since the grid replaces it, even with marks around it
+    /// ("5.", "¡0") and off the keypad, where a box over a scratch or an icon can
+    /// read as one. In a key's cell, so does an unlabelled box, which is that key
+    /// seen again; a misread of the digit, which has no word in it; and Start,
+    /// which a box there took from the key below it. Any other word stays: Memory
+    /// under the 0 is printed on that key.
     static func merging(_ keys: [SurfaceMap.Button], into buttons: [SurfaceMap.Button]) -> [SurfaceMap.Button] {
         buttons.filter { button in
-            if let label = button.label, label.count == 1, layout[Character(label)] != nil { return false }
+            if let label = button.label?.filter({ $0.isLetter || $0.isNumber }),
+               label.count == 1, layout[Character(label)] != nil { return false }
             guard keys.contains(where: { $0.bounds.contains(button.bounds.center) }) else { return true }
             guard let label = button.label?.lowercased() else { return false }
             return label.filter(\.isLetter).count >= 2 && !label.contains("start")
@@ -478,6 +542,57 @@ struct KeypadReader: Sendable {
         let left = corners.map(\.x).min() ?? .nan, right = corners.map(\.x).max() ?? .nan
         let top = corners.map(\.y).min() ?? .nan, bottom = corners.map(\.y).max() ?? .nan
         return PanelRect(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
+    // MARK: - Naming boxes
+
+    /// `buttons` with each unlabelled box named by the tile words inside it, when
+    /// they make one label. The tiles read small print at 3x that the panel's one
+    /// read can miss, like Clock or Sound on an icon key. Only boxes off the keypad
+    /// are left unlabelled by then.
+    ///
+    /// Digits belong to the grid, and Start and Time Cook to their own stricter
+    /// rules, so none of them comes this way: no number, nothing a letter away
+    /// from Start or Stop, and no Time or Cook. Nor does a label another button
+    /// already has, since a request for it would then be a tie, or one with a
+    /// word under four letters, which on the Demo Day photos was only scraps of
+    /// glare and scratches ("le fog").
+    static func naming(_ buttons: [SurfaceMap.Button], with words: [LabelReader.Word], size: CGSize,
+                       panel: PanelQuad) -> [SurfaceMap.Button] {
+        let printed = distinct(words).filter { word in
+            word.text.contains(where: \.isLetter) && !word.text.contains(where: \.isNumber)
+        }.map { (word: $0, centre: bounds(of: $0, size: size, panel: panel).center) }
+        var names = Set(buttons.compactMap { $0.label?.lowercased() })
+        return buttons.map { button in
+            guard button.label == nil else { return button }
+            let inside = printed.filter { button.bounds.contains($0.centre) }.map(\.word)
+            guard !inside.isEmpty, LabelReader.groups(of: inside).count == 1 else { return button }
+            let label = LabelReader.readingOrder(inside).map(\.text).joined(separator: " ")
+            let parts = label.lowercased().split { !$0.isLetter }.map(String.init)
+            guard !names.contains(label.lowercased()), parts.allSatisfy({ $0.count >= 4 }),
+                  !parts.contains(where: { ["time", "cook"].contains($0) || $0.contains("start") || $0.contains("stop") }),
+                  !parts.contains(where: { editDistance($0, "start") <= 1 || editDistance($0, "stop") <= 1 })
+            else { return button }
+            names.insert(label.lowercased())
+            var named = button
+            named.label = label
+            return named
+        }
+    }
+
+    /// One reading of each word. The tiles overlap, so a word can come back from
+    /// several, and a tile edge can cut one down: the longest reading on a spot stays.
+    static func distinct(_ words: [LabelReader.Word]) -> [LabelReader.Word] {
+        func covers(_ a: LabelReader.Word, _ point: PanelPoint) -> Bool {
+            a.left <= point.x && point.x <= a.right && a.top <= point.y && point.y <= a.bottom
+        }
+        var kept: [LabelReader.Word] = []
+        for word in words.sorted(by: { $0.text.count > $1.text.count }) where !kept.contains(where: { other in
+            covers(other, word.centre) || covers(word, other.centre)
+        }) {
+            kept.append(word)
+        }
+        return kept
     }
 
     // MARK: - Time Cook
