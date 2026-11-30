@@ -305,7 +305,8 @@ struct LiveCameraView: View {
         let choicesReady = experience.hasSelectionContent && !experience.scanning
             && displayedReferenceID == pipeline.panelReference?.photo.id
         let grabberHeight = hasChoices ? PanelLayout.grabberHeight : 0
-        // During a plan the list stops under Move on, so it never covers it.
+        // During a plan the list stops under Move on and the step line below it,
+        // so it never covers them.
         let ceiling = experience.planProgress == nil ? headerBounds.maxY
             : max(headerBounds.maxY, planControlsTop(in: geo) + planControlsHeight)
         let available = max(0, bottom - ceiling - dockActionsHeight - bottomPadding - gap - grabberHeight)
@@ -569,12 +570,10 @@ struct LiveCameraView: View {
         }
     }
 
-    /// Where the plan is, and the way past a key when arrival doesn't trigger.
+    /// The way past a key when arrival doesn't trigger, and where the plan is.
+    /// Move on comes first, so its top edge is just below the middle of the screen.
     private func planControls(progress: String) -> some View {
         VStack(spacing: 8) {
-            Text(progress)
-                .font(.headline)
-                .glassForeground()
             Button { experience.next() } label: {
                 // Not "Next": VoiceOver reads the name out loud, and the
                 // microphone may be open.
@@ -590,6 +589,9 @@ struct LiveCameraView: View {
             .disabled(!experience.canMoveOn)
             // Nor does the hint say the word it listens for.
             .accessibilityHint("Goes on once you've pressed this key. A two-finger double-tap does the same.")
+            Text(progress)
+                .font(.headline)
+                .glassForeground()
         }
         .padding(.horizontal, 24)
     }
