@@ -523,7 +523,7 @@ func notNamed(text: String) {
     #expect(named([box(px: 100, 1000)], [word(text, x: 100, y: 1000, width: 40)]).map(\.label) == [nil])
 }
 
-@Test("labels that don't belong together are a frame, a name another button has is a tie, and the rest is left alone")
+@Test("labels that don't belong together are a frame, a name another button has is left off, two new boxes with one name both get it, and the rest is left alone")
 func namingLeavesTheRest() {
     // Two labels a row apart in one tall box: a frame around two keys.
     let tall = SurfaceMap.Button(label: nil, bounds: PanelRect(x: 60.0 / 720, y: 980.0 / 1280, width: 80.0 / 720, height: 90.0 / 1280),
@@ -533,9 +533,10 @@ func namingLeavesTheRest() {
     // Clock is already on the map, so a second Clock would make "clock" a tie.
     let printed = box(px: 400, 1000, "Clock")
     #expect(named([box(px: 100, 1000), printed], [word("Clock", x: 100, y: 1000, width: 40)]).map(\.label) == [nil, "Clock"])
-    // Two boxes reading the same word: only the first gets it.
-    #expect(named([box(px: 100, 1000), box(px: 100, 1100)], [word("Sound", x: 100, y: 1000, width: 40), word("Sound", x: 100, y: 1100, width: 40)])
-        .map(\.label) == ["Sound", nil])
+    // Two boxes reading the same word, like the two Defrost keys: both get it, a tie
+    // the matcher refuses, so neither is picked without a word.
+    #expect(named([box(px: 100, 1000), box(px: 100, 1100)], [word("Defrost", x: 100, y: 1000, width: 40), word("Defrost", x: 100, y: 1100, width: 40)])
+        .map(\.label) == ["Defrost", "Defrost"])
     // Scraps of glare and scratches, as the Demo Day photos read them.
     #expect(named([box(px: 100, 1000)], [word("fog", x: 100, y: 1000, width: 24)]).map(\.label) == [nil])
     #expect(named([box(px: 100, 1000)], [word("le", x: 84, y: 1000, width: 14), word("befre", x: 108, y: 1000, width: 30)])

@@ -327,6 +327,7 @@ struct NumbersFirstTests {
 
     @Test("a key only the Magic Chef has means it has Time Cook, past any sign or the switch", arguments: [
         "Kitchen Timer", "Add 30 Sec", "Add30Sec", "30 SEC", "Dinner Plate", "Frozen Vegetable", "Potato", "Pizza",
+        "Memory", "Weight Defrost",
     ])
     func magicChefKey(label: String) throws {
         let panel = map(newPanelKeys + ["Sound", "Hold for Express Cook", label])

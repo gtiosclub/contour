@@ -268,7 +268,7 @@ nonisolated struct CookTimePlan: Equatable {
     /// count, since a scan can lose them: "Add30Sec".
     static func isMagicChefOnly(_ label: String) -> Bool {
         let text = label.lowercased().filter { $0.isLetter || $0.isNumber }
-        return ["kitchen", "dinner", "frozen", "potato", "pizza", "add30", "30sec"].contains(where: text.contains)
+        return ["kitchen", "dinner", "frozen", "potato", "pizza", "add30", "30sec", "memory", "weight"].contains(where: text.contains)
     }
 
     /// A label only a panel where a tap on a number doesn't cook has: a Sound or

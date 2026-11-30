@@ -562,18 +562,24 @@ struct KeypadReader: Sendable {
         let printed = distinct(words).filter { word in
             word.text.contains(where: \.isLetter) && !word.text.contains(where: \.isNumber)
         }.map { (word: $0, centre: bounds(of: $0, size: size, panel: panel).center) }
-        var names = Set(buttons.compactMap { $0.label?.lowercased() })
-        return buttons.map { button in
-            guard button.label == nil else { return button }
+        let taken = Set(buttons.compactMap { $0.label?.lowercased() })
+        // Each unlabelled box's name, judged on its own.
+        let names: [String?] = buttons.map { button in
+            guard button.label == nil else { return nil }
             let inside = printed.filter { button.bounds.contains($0.centre) }.map(\.word)
-            guard !inside.isEmpty, LabelReader.groups(of: inside).count == 1 else { return button }
+            guard !inside.isEmpty, LabelReader.groups(of: inside).count == 1 else { return nil }
             let label = LabelReader.readingOrder(inside).map(\.text).joined(separator: " ")
             let parts = label.lowercased().split { !$0.isLetter }.map(String.init)
-            guard !names.contains(label.lowercased()), parts.allSatisfy({ $0.count >= 4 }),
+            guard !taken.contains(label.lowercased()), parts.allSatisfy({ $0.count >= 4 }),
                   !parts.contains(where: { ["time", "cook"].contains($0) || $0.contains("start") || $0.contains("stop") }),
                   !parts.contains(where: { editDistance($0, "start") <= 1 || editDistance($0, "stop") <= 1 })
-            else { return button }
-            names.insert(label.lowercased())
+            else { return nil }
+            return label
+        }
+        // Two boxes with the same name, like the Demo Day microwave's two Defrost
+        // keys, both get it: a tie the matcher refuses, never a silent pick of one.
+        return zip(buttons, names).map { button, label in
+            guard let label else { return button }
             var named = button
             named.label = label
             return named
