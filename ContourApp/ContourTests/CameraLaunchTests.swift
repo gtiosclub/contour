@@ -4,6 +4,7 @@ import ContourMocks
 import Foundation
 import SurfaceUnderstanding
 import Testing
+import Tracking
 @testable import ContourApp
 
 @MainActor
@@ -548,6 +549,54 @@ struct CameraLaunchTests {
         #expect(!model.busy)
     }
 
+    @Test("Before a scan, asking out loud or typing says to scan first, not nothing, and the microphone stays shut",
+          arguments: [false, true])
+    func requestBeforeAScan(voiceOver: Bool) async {
+        let speaker = RecordingSpeaker()
+        let model = CameraLaunchModel(camera: CameraService(), pipeline: pipeline(), listen: { _ in
+            Issue.record("There's no panel to guide on, so the microphone stays shut")
+            return VoiceRequest.Heard(text: "", button: nil)
+        }, speaker: speaker, voiceOverRunning: { voiceOver })
+        await model.setActive(true).value
+        #expect(!model.pipeline.canGuide)
+        model.sayAButton()
+        await model.waitForWork()
+        #expect(model.status == CameraLaunchModel.scanFirstLine)
+        #expect(!model.busy && !model.listening)
+        model.submitTypedRequest("start")
+        await model.waitForWork()
+        #expect(model.status == CameraLaunchModel.scanFirstLine)
+        #expect(!model.busy)
+        // VoiceOver reads the status line itself, so the app only says it without.
+        #expect(speaker.spoken == (voiceOver ? [] : [CameraLaunchModel.scanFirstLine, CameraLaunchModel.scanFirstLine]))
+        #expect(!model.speaksOwnStatus)
+    }
+
+    @Test("A panel that can't be guided gets the same answer, like a scan with no outline under live tracking")
+    func requestOnAPanelThatCannotGuide() async throws {
+        // The tracker can't start, so the scanned panel can't guide, the same
+        // pipeline.canGuide a full-frame scan fails under live tracking.
+        let pipeline = ContourPipeline(surfaceUnderstanding: MockSurfaceUnderstanding(), tracking: EmptyLaunchFrames(),
+            feedback: PrintingFeedbackEngine(isPrinting: false), liveComponents: [],
+            sessionFactory: { _, method, _, _ in throw GuidanceSessionFactoryError.unimplemented(method) },
+            sessionCamera: NoCameraFrames())
+        let speaker = RecordingSpeaker()
+        let model = speakingModel(pipeline, speaker: speaker)
+        await model.setActive(true).value
+        let photo = PanelPhoto(data: Data(), pixelSize: PixelSize(width: 100, height: 100), timestamp: Date())
+        await pipeline.replaceReference(with: try PanelReference(photo: photo, detection: PanelDetection(
+            referencePhotoID: photo.id, quad: .fullFrame, map: everyKey)))
+        model.referenceChanged()
+        #expect(model.map != nil && !pipeline.canGuide && !model.hasSelectionContent)
+        model.submitTypedRequest("cook for a minute and a half")
+        await model.waitForWork()
+        model.sayAButton()
+        await model.waitForWork()
+        #expect(speaker.spoken == [CameraLaunchModel.scanFirstLine, CameraLaunchModel.scanFirstLine])
+        #expect(model.status == CameraLaunchModel.scanFirstLine)
+        #expect(model.plan == nil && !model.guiding)
+    }
+
     // MARK: Scanning again by itself
 
     @Test("Missing cook-time keys: new photos until one has them, then it stops")
@@ -695,6 +744,10 @@ private final class SpokenLines: PlanSpeaking {
 
 private struct EmptyLaunchFrames: TrackingSource {
     func frames() -> AsyncStream<TrackingFrame> { AsyncStream { $0.finish() } }
+}
+
+private struct NoCameraFrames: CameraFrameSource {
+    func cameraFrames() async -> AsyncStream<CameraFrame> { AsyncStream { $0.finish() } }
 }
 
 /// Says nothing and finishes at once.

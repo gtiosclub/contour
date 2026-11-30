@@ -442,7 +442,8 @@ final class CameraLaunchModel {
     }
 
     func sayAButton() {
-        guard ready, let map, pipeline.canGuide else { return }
+        guard ready else { return }
+        guard let map, pipeline.canGuide else { return scanFirst(for: "voice") }
         let referenceID = pipeline.panelReference?.photo.id
         DebugTrace.log("voice.listen", ["during": traceActivity])
         replaceWork {
@@ -497,7 +498,8 @@ final class CameraLaunchModel {
 
     func submitTypedRequest(_ input: String) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, ready, !busy, let map, pipeline.canGuide else { return }
+        guard !text.isEmpty, ready, !busy else { return }
+        guard let map, pipeline.canGuide else { return scanFirst(for: "typed") }
         let referenceID = pipeline.panelReference?.photo.id
         replaceWork {
             guard self.pipeline.panelReference?.photo.id == referenceID else { return }
@@ -505,6 +507,17 @@ final class CameraLaunchModel {
             let heard = VoiceRequest.Heard(text: text, button: ButtonLookup.button(for: text, in: map))
             await self.routeRequest(heard, in: map, referenceID: referenceID)
         }
+    }
+
+    /// Said for a request when there's no panel to guide on, like a scan that
+    /// came back with no outline. It used to do nothing, which to someone who
+    /// can't see the screen sounds like it never heard them. Said like a scan's
+    /// last line: by the app only without VoiceOver, and a tap cuts it off.
+    nonisolated static let scanFirstLine = "Scan the panel first. Show all four corners."
+
+    private func scanFirst(for request: String) {
+        DebugTrace.log("request.noPanel", ["from": request, "panel": map != nil, "during": traceActivity])
+        replaceWork { await self.finish(Self.scanFirstLine) }
     }
 
     private func routeRequest(_ heard: VoiceRequest.Heard, in map: SurfaceMap, referenceID: UUID?) async {
