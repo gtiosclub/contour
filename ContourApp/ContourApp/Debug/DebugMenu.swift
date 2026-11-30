@@ -14,6 +14,7 @@ struct DebugMenu: View {
     @State private var capturing = false
     @State private var showManual = false
     @State private var savedScans = 0
+    @State private var savedTraces = 0
     @State private var confirmingDelete = false
 
     var body: some View {
@@ -41,6 +42,7 @@ struct DebugMenu: View {
             }
             Section("Saved scans") {
                 LabeledContent("Scans on this phone", value: "\(savedScans)")
+                LabeledContent("Traces on this phone", value: "\(savedTraces)")
                 Button("Delete saved scans", role: .destructive) { confirmingDelete = true }
                     .disabled(savedScans == 0)
                     .confirmationDialog("Delete every saved scan? Copy them to the Mac first.",
@@ -76,7 +78,10 @@ struct DebugMenu: View {
                 }
             }
         }
-        .onAppear { savedScans = ScanArchive.shared.count() }
+        .onAppear {
+            savedScans = ScanArchive.shared.count()
+            savedTraces = DebugTrace.recorder.count()
+        }
         .onDisappear { capture?.cancel() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { capture?.cancel() }

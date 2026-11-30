@@ -21,6 +21,7 @@ struct ContourApp: App {
     @State private var pipeline: ContourPipeline
 
     init() {
+        DebugTrace.launch()
         let camera = CameraService(worldTracking: true)
         _camera = State(initialValue: camera)
         // On a phone everything runs for real on the camera. The simulator has

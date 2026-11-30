@@ -73,7 +73,8 @@ struct VoiceRequest {
     /// request doesn't stop for an alert or a download in the middle of a plan.
     /// If anything fails here, the request tries again and says what went wrong.
     static func prepare() async {
-        _ = try? await transcriber()
+        do { _ = try await transcriber() }
+        catch { DebugTrace.log("voice.prepare", ["error": error.localizedDescription]) }
     }
 
     /// Microphone permission, then the on-device English model, downloaded if needed.
@@ -90,7 +91,9 @@ struct VoiceRequest {
         else { throw VoiceRequestError.unavailable }
         let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
         if let install = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            DebugTrace.log("voice.model", ["state": "downloading"])
             try await install.downloadAndInstall()
+            DebugTrace.log("voice.model", ["state": "installed"])
         }
         return transcriber
     }
@@ -134,6 +137,7 @@ struct VoiceRequest {
             await analyzer.cancelAndFinishNow()
             throw VoiceRequestError.noMicrophone
         }
+        DebugTrace.log("voice.open", ["for": announces ? "request" : "next"])
         let meter = onProgress.map { report in
             let output = input.captureAudioDataOutput
             return Task { @MainActor in
@@ -174,6 +178,8 @@ struct VoiceRequest {
                     let transcript = [finalizedTranscript, text].filter { !$0.isEmpty }.joined(separator: " ")
                     if result.isFinal { finalizedTranscript = transcript }
                     onProgress?(.transcript(transcript))
+                    DebugTrace.log("voice.partial", ["for": announces ? "request" : "next", "text": transcript,
+                                                     "final": result.isFinal], every: 0.5)
                     guard !text.isEmpty else { continue }
                     heard = text
                     lastWords.withLock { $0 = .now }
@@ -191,6 +197,8 @@ struct VoiceRequest {
         }
         await analyzer.cancelAndFinishNow()
         try Task.checkCancellation()
+        DebugTrace.log("voice.end", ["for": announces ? "request" : "next", "heard": heard,
+                                     "timedOut": timedOut.withLock { $0 }])
         return heard
     }
 

@@ -47,6 +47,7 @@ final class PlanSpeaker: NSObject, PlanSpeaking, AVSpeechSynthesizerDelegate {
     func speak(_ text: String) async {
         stop()
         guard !Task.isCancelled else { return }
+        DebugTrace.log("say", ["text": text])
         // The default category goes silent with the ringer switch. This is the
         // microphone's setup too, so listening for next after this changes nothing.
         try? AppAudioSession.activate()
@@ -59,7 +60,9 @@ final class PlanSpeaker: NSObject, PlanSpeaking, AVSpeechSynthesizerDelegate {
                 // Speech can fail without calling back. Don't leave the plan waiting.
                 limit = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(15))
-                    if !Task.isCancelled { self?.stop() }
+                    guard !Task.isCancelled else { return }
+                    DebugTrace.log("say.timeout", ["text": text])
+                    self?.stop()
                 }
             }
         } onCancel: {
@@ -73,6 +76,7 @@ final class PlanSpeaker: NSObject, PlanSpeaking, AVSpeechSynthesizerDelegate {
     func play(_ earcon: Earcon) async {
         stop()
         guard !Task.isCancelled, let player = player(for: earcon) else { return }
+        DebugTrace.log("earcon", ["name": earcon.rawValue])
         try? AppAudioSession.activate()
         sound = player
         player.currentTime = 0
@@ -99,7 +103,10 @@ final class PlanSpeaker: NSObject, PlanSpeaking, AVSpeechSynthesizerDelegate {
     func stop() {
         limit?.cancel()
         limit = nil
-        if utterance != nil { synthesizer.stopSpeaking(at: .immediate) }
+        if utterance != nil {
+            DebugTrace.log("say.cut")
+            synthesizer.stopSpeaking(at: .immediate)
+        }
         utterance = nil
         finished?.resume()
         finished = nil

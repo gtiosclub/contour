@@ -119,11 +119,13 @@ final class CameraLaunchModel {
                 do {
                     if usesCamera { try await camera.start() }
                     guard lifecycleID == id, active else { return }
+                    DebugTrace.log("camera.ready", ["panel": map != nil])
                     ready = true
                     error = nil
                     status = map.map { Self.readyStatus(for: $0) } ?? "Aim at the whole control panel, then scan."
                 } catch {
                     guard lifecycleID == id, active else { return }
+                    DebugTrace.log("camera.fail", ["error": error.localizedDescription])
                     self.error = error.localizedDescription
                     status = "Camera unavailable. Enable camera access in Settings, then retry."
                 }
@@ -164,6 +166,7 @@ final class CameraLaunchModel {
         let current = pipeline.panelReference?.photo.id
         guard current != knownReferenceID else { return }
         knownReferenceID = current
+        DebugTrace.log("panel.changed", ["during": traceActivity])
         guard !scanning else { return }
         stopWork()
         error = nil
@@ -205,6 +208,7 @@ final class CameraLaunchModel {
     /// line is only said without it, and the next tap cuts it off like a scan's
     /// last line. A call or Siri taking the audio stops quietly.
     func stop(aloud: Bool = false) {
+        DebugTrace.log("stop", ["aloud": aloud, "during": traceActivity])
         let cleanup = stopWork()
         status = "Stopped."
         guard aloud else { return }
@@ -225,7 +229,9 @@ final class CameraLaunchModel {
 
     func scan() {
         guard ready else { return }
+        DebugTrace.log("scan.start", ["during": traceActivity])
         replaceWork {
+            let started = ContinuousClock.now
             self.scanning = true
             defer { self.scanning = false }
             self.status = "Scanning. Hold still."
@@ -240,6 +246,8 @@ final class CameraLaunchModel {
                 self.error = error.localizedDescription
                 line = "Unable to complete the request. Retry or choose a button below."
             }
+            DebugTrace.log("scan.result", ["line": line, "cookTimes": self.traceCookTimes, "error": self.error,
+                                           "ms": DebugTrace.ms(since: started)])
             await cue
             try Task.checkCancellation()
             await self.finish(line)
@@ -275,17 +283,22 @@ final class CameraLaunchModel {
     private func scanForBest() async throws -> String {
         let started = ContinuousClock.now
         var best: ScanAttempt?
-        for _ in 0..<Self.scanPhotos {
+        var photos = 0
+        defer { DebugTrace.log("scan.photos", ["photos": photos, "ms": DebugTrace.ms(since: started), "buttons": best?.buttons]) }
+        for index in 0..<Self.scanPhotos {
+            photos = index + 1
             let photoStarted = ContinuousClock.now
             let attempt: ScanAttempt
             do {
                 attempt = try await scanOnce()
             } catch {
+                DebugTrace.log("scan.photo", ["index": index, "ms": DebugTrace.ms(since: photoStarted), "error": error.localizedDescription])
                 // The camera failing on a later photo leaves the ones before it.
                 guard best != nil, !(error is CancellationError) else { throw error }
                 try Task.checkCancellation()
                 break
             }
+            DebugTrace.log("scan.photo", attempt.traceFields(index: index, ms: DebugTrace.ms(since: photoStarted)))
             if best.map({ attempt.rank >= $0.rank }) ?? true { best = attempt }
             if best?.isEnough == true
                 || started.duration(to: .now) + photoStarted.duration(to: .now) > scanBudget { break }
@@ -331,6 +344,7 @@ final class CameraLaunchModel {
                                missing: CookTimePlan.canGuideACookTime(on: map) ? [] : CookTimePlan.missingKeys(in: map), buttons: map.buttons.count,
                                warmingUp: loading)
         } catch {
+            DebugTrace.log("scan.error", ["error": String(describing: error)])
             guard let problem = ScanProblem.after(error) else { throw CancellationError() }
             try Task.checkCancellation()
             return ScanAttempt(problem: problem)
@@ -374,6 +388,7 @@ final class CameraLaunchModel {
             } catch {
                 note = "OpenAI not ready, \(error.localizedDescription)"
             }
+            DebugTrace.log("openai.token", ["note": note])
             guard pipeline.panelReference?.photo.id == referenceID, planNote == nil else { return }
             planNote = note
         }
@@ -382,6 +397,7 @@ final class CameraLaunchModel {
     func sayAButton() {
         guard ready, let map, pipeline.canGuide else { return }
         let referenceID = pipeline.panelReference?.photo.id
+        DebugTrace.log("voice.listen", ["during": traceActivity])
         replaceWork {
             let voiceRequestID = self.requestID
             self.listening = true
@@ -403,6 +419,7 @@ final class CameraLaunchModel {
                 // Said out loud, VoiceOver or not. The camera, the panel and the
                 // buttons all still work.
                 guard !Task.isCancelled else { return }
+                DebugTrace.log("voice.error", ["error": error.localizedDescription, "detail": String(describing: error)])
                 self.listening = false
                 self.voiceTranscript = ""
                 self.voiceLevel = 0
@@ -413,9 +430,11 @@ final class CameraLaunchModel {
                 return
             }
             try Task.checkCancellation()
+            DebugTrace.log("voice.heard", ["text": heard.text, "matched": heard.button != nil, "button": heard.button?.label])
             self.listening = false
             self.voiceLevel = 0
             guard self.pipeline.panelReference?.photo.id == referenceID else {
+                DebugTrace.log("voice.stale", ["why": "panel changed while listening"])
                 self.voiceTranscript = ""
                 return
             }
@@ -427,6 +446,7 @@ final class CameraLaunchModel {
             if self.voiceTranscript.isEmpty { self.voiceTranscript = heard.text }
             switch CookTimePlan.make(for: heard.text, in: map) {
             case .missing(let sentence):
+                DebugTrace.log("plan.refused", ["from": "phone", "reason": sentence])
                 self.voiceTranscript = ""
                 self.notePhonePlan()
                 await self.announce(sentence)
@@ -467,6 +487,7 @@ final class CameraLaunchModel {
 
     private func start(_ plan: CookTimePlan, referenceID: UUID?) async {
         clearHeard()
+        DebugTrace.log("plan.start", ["steps": plan.steps.map(\.name).joined(separator: ", "), "say": plan.say, "note": planNote])
         self.plan = plan
         planIndex = 0
         planReferenceID = referenceID
@@ -478,11 +499,14 @@ final class CameraLaunchModel {
     /// be silently wrong, so its whole plan is said out loud before the first key.
     private func ask(_ openAI: OpenAIPlans, _ request: String, map: SurfaceMap, referenceID: UUID?) async {
         guard !CookTime.mentionsATime(request) else {
+            DebugTrace.log("plan.refused", ["from": "phone", "reason": "a time it can't do"])
             clearHeard()
             notePhonePlan()
             await announce("I can do 30 seconds, a minute and a half, or 2 minutes.")
             return
         }
+        DebugTrace.log("ask.start", ["request": request])
+        let asked = ContinuousClock.now
         async let answer = openAI.planner.plan(request, in: map)
         await announce("One sec.")
         let plan: TaskPlan
@@ -492,7 +516,12 @@ final class CameraLaunchModel {
             async let _ = tickWhileWaiting()
             plan = await answer
         }
-        guard !Task.isCancelled, pipeline.panelReference?.photo.id == referenceID else { return }
+        guard !Task.isCancelled, pipeline.panelReference?.photo.id == referenceID else {
+            DebugTrace.log("ask.cancelled", ["ms": DebugTrace.ms(since: asked), "stopped": Task.isCancelled])
+            return
+        }
+        DebugTrace.log("ask.result", ["steps": plan.steps.traceLabels, "say": plan.say, "fallback": plan.fallback?.why,
+                                      "ms": DebugTrace.ms(since: asked)])
 
         if let fallback = plan.fallback {
             // Why OpenAI failed is on screen, not said.
@@ -515,12 +544,14 @@ final class CameraLaunchModel {
             return
         }
         guard plan.steps.count <= OpenAIPlans.maxSteps else {
+            DebugTrace.log("plan.refused", ["from": "openAI", "reason": "\(plan.steps.count) steps"])
             clearHeard()
             await announce("That plan has too many steps, so I won't run it.")
             return
         }
         switch CookTimePlan.make(serverSteps: plan.steps, in: map) {
         case .missing(let sentence):
+            DebugTrace.log("plan.refused", ["from": "openAI", "reason": sentence])
             clearHeard()
             await announce(sentence)
         case .plan(let plan):
@@ -543,6 +574,7 @@ final class CameraLaunchModel {
     func choose(_ button: SurfaceMap.Button) {
         guard ready, pipeline.canGuide, map?.buttons.contains(where: { $0.id == button.id }) == true else { return }
         let referenceID = pipeline.panelReference?.photo.id
+        DebugTrace.log("ui.choose", ["key": button.label, "during": traceActivity])
         replaceWork { await self.guide(button, referenceID: referenceID) }
     }
 
@@ -563,6 +595,7 @@ final class CameraLaunchModel {
             await pipeline.guide(to: button)
             group.cancelAll()
         }
+        DebugTrace.log("key.end", ["key": button.label, "how": traceGuidanceEnd, "step": plan.map { _ in planIndex }])
         guard !Task.isCancelled, pipeline.panelReference?.photo.id == referenceID else { return }
         guiding = false
         // The tracking error is a developer's reason. Say what to do instead, out
@@ -596,6 +629,7 @@ final class CameraLaunchModel {
             }
             let wait = current.reminded ? reminderDelay * 3 / 2 : reminderDelay
             guard current.since.duration(to: .now) >= wait else { continue }
+            DebugTrace.log("guide.reminder", ["gap": gap, "again": current.reminded])
             await say(Self.reminder(for: gap, inPlan: plan != nil, again: current.reminded), whileStill: gap)
             quiet = (gap, .now, true)
         }
@@ -629,10 +663,14 @@ final class CameraLaunchModel {
     /// never trigger, so this works then. Before that, a tap would skip a key
     /// nobody has heard about yet.
     func next() {
-        guard let plan, canMoveOn else { return }
+        guard let plan, canMoveOn else {
+            DebugTrace.log("plan.next.ignored", ["inPlan": plan != nil, "during": traceActivity])
+            return
+        }
         let referenceID = planReferenceID
         let note = planNote
         let following = planIndex + 1
+        DebugTrace.log("plan.next", ["from": planIndex, "key": plan.steps.dropFirst(planIndex).first?.name, "during": traceActivity])
         guard following < plan.steps.count else {
             replaceWork { await self.announce("That was the last key.") }
             planNote = note
@@ -653,11 +691,13 @@ final class CameraLaunchModel {
             // Until this key is guided, a tap would skip it.
             canMoveOn = false
             guard pipeline.panelReference?.photo.id == referenceID else {
+                DebugTrace.log("plan.end", ["how": "panelChanged", "step": index])
                 self.plan = nil
                 return
             }
             planIndex = index
             let step = plan.steps[index]
+            DebugTrace.log("plan.step", ["step": index, "key": step.name])
             // The read-back just named the first key, so guidance starts at once.
             // The screen keeps the step number.
             if index > 0 { await announce("Now \(step.name).", showing: plan.progress(at: index)) }
@@ -665,12 +705,14 @@ final class CameraLaunchModel {
             await guide(step.button, referenceID: referenceID)
             guard !Task.isCancelled else { return }
             guard pipeline.panelReference?.photo.id == referenceID else {
+                DebugTrace.log("plan.end", ["how": "panelChanged", "step": index])
                 self.plan = nil
                 return
             }
             // Every key after this one would fail the same way, and `guide` has
             // said to scan again.
             guard pipeline.trackingError == nil else {
+                DebugTrace.log("plan.end", ["how": "cannotTrack", "step": index])
                 self.plan = nil
                 return
             }
@@ -681,6 +723,7 @@ final class CameraLaunchModel {
             await quietFeedback()
             guard index < plan.steps.count - 1 else {
                 await announce(reached ? "Press \(step.name). Done." : "Lost \(step.name). That was the last key.")
+                DebugTrace.log("plan.end", ["how": reached ? "done" : "lostLastKey", "step": index])
                 if !Task.isCancelled { self.plan = nil }
                 return
             }
@@ -723,14 +766,20 @@ final class CameraLaunchModel {
         defer { listening = false }
         var toldTheUser = false
         while !Task.isCancelled {
+            DebugTrace.log("next.listen")
             do {
-                if try await listenForNext() { return !Task.isCancelled }
+                if try await listenForNext() {
+                    DebugTrace.log("next.heard")
+                    return !Task.isCancelled
+                }
+                DebugTrace.log("next.notHeard")
             } catch is CancellationError {
                 return false
             } catch {
                 // A recognizer can fail its own way when it's cancelled. That's
                 // Stop or Next, and what they put on screen stays.
                 guard !Task.isCancelled else { return false }
+                DebugTrace.log("next.error", ["error": error.localizedDescription])
                 status = "Can't listen: \(error.localizedDescription) Use the button to move on."
                 // VoiceOver stays quiet during a plan, so the screen alone would
                 // leave someone saying "next" to nothing. The microphone is closed.
@@ -781,6 +830,7 @@ final class CameraLaunchModel {
             catch is CancellationError { }
             catch {
                 guard requestID == id, !Task.isCancelled else { return }
+                DebugTrace.log("work.error", ["error": error.localizedDescription])
                 self.error = error.localizedDescription
                 status = "Unable to complete the request. Retry or choose a button below."
             }

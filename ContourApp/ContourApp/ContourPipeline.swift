@@ -275,6 +275,7 @@ final class ContourPipeline {
             // Keep the requested mode visible. An unsupported mode or failed
             // factory cannot quietly continue using the old tracker.
             trackingError = error.localizedDescription
+            DebugTrace.log("tracking.error", ["error": trackingError])
             guidanceStatus.reset(to: GuidanceStatusSnapshot(diagnostics: nil, error: trackingError))
         }
     }
@@ -329,6 +330,7 @@ final class ContourPipeline {
 
     /// Invalidate synchronously so an in-flight frame cannot finish an old hold.
     func interruptGuidance() {
+        DebugTrace.log("guidance.interrupt")
         guidanceArrived = false
         generation &+= 1
         let request = generation
@@ -363,14 +365,21 @@ final class ContourPipeline {
     func guide(to target: SurfaceMap.Button) async {
         guidanceArrived = false
         guidanceGap = nil
-        guard trackingReady else { return }
+        guard trackingReady else {
+            DebugTrace.log("guidance.skip", ["target": target.label, "why": sessionReady ? "retiring" : "trackingNotReady"])
+            return
+        }
         generation &+= 1
         let session = generation
         await cancelGuidance()
         guard generation == session, !Task.isCancelled else { return }
         if let reference = panelReference {
-            guard canGuide, reference.detection.map.buttons.contains(where: { $0.id == target.id }) else { return }
+            guard canGuide, reference.detection.map.buttons.contains(where: { $0.id == target.id }) else {
+                DebugTrace.log("guidance.skip", ["target": target.label, "why": canGuide ? "notOnPanel" : "cannotGuide"])
+                return
+            }
         } else if liveComponents.contains(.tracking) {
+            DebugTrace.log("guidance.skip", ["target": target.label, "why": "noPanel"])
             return
         }
         hybridStatus = nil
@@ -418,6 +427,7 @@ final class ContourPipeline {
         var arrivalHold = GuidanceArrivalHold()
         var arrived = false
         var cannotTrack = false
+        let trace = GuidanceTrace(target: target.label, method: "\(trackingMethod)", feedback: feedback)
         for await frame in source.frames() {
             if Task.isCancelled || generation != session { break }
             if let sample = guidanceSamples?.get(), sample.frame.timestamp >= frame.timestamp {
@@ -451,15 +461,19 @@ final class ContourPipeline {
             // MockGuidance's immediate arrival is only a geometric candidate.
             // This policy is the sole authority that can confirm the dwell.
             let now = guidanceNow()
-            let state = arrivalHold.update(arrivalCandidate(for: frame, target: target), at: now)
+            let state = arrivalHold.update(arrivalCandidate(for: frame, target: target, trace: trace), at: now)
             let decision = loss.update(isUsable: state.outcome != .lostTracking, at: now)
+            trace.frame(frame, state: state, decision: decision, status: hybridStatus, at: now)
             // A hand passing over the panel loses it for a few frames. Treat them
             // as frames that never came, as when the phone is busy: what's playing
             // and the status line stay as they were. The hold above has still
             // started over, as for any lost frame.
             guard decision != .ridingOut else { continue }
             let gap = Self.gap(in: frame)
-            if gap != guidanceGap { guidanceGap = gap }
+            if gap != guidanceGap {
+                guidanceGap = gap
+                trace.gap(gap)
+            }
 
             switch decision {
             case .quiet:
@@ -481,6 +495,8 @@ final class ContourPipeline {
                 break
             }
         }
+        trace.end(arrived: arrived, cannotTrack: cannotTrack, error: trackingError, cancelled: Task.isCancelled,
+                  superseded: generation != session)
         // A registration failure keeps its reason, so the caller can tell why
         // guidance ended, until the next guidance, Stop or a new panel clears it.
         if generation == session, !cannotTrack {
@@ -499,12 +515,14 @@ final class ContourPipeline {
     /// nearer the fingertip than `target`. Its zone is measured from the target
     /// alone and can reach a neighbouring key, so a finger resting on 8 would
     /// otherwise arrive at 0. A vetoed frame keeps guiding toward the target.
-    private func arrivalCandidate(for frame: TrackingFrame, target: SurfaceMap.Button) -> GuidanceState {
+    private func arrivalCandidate(for frame: TrackingFrame, target: SurfaceMap.Button,
+                                  trace: GuidanceTrace) -> GuidanceState {
         let candidate = MockGuidance.state(for: frame, target: target)
         guard candidate.outcome == .arrived, let fingertip = frame.fingertip,
               let buttons = panelReference?.detection.map.buttons,
               !GuidanceArrivalNeighbours.targetIsNearest(fingertip, target: target, among: buttons)
         else { return candidate }
+        trace.veto(target, fingertip: fingertip, buttons: buttons)
         return MockGuidance.state(fingertip: fingertip, target: target.bounds.center,
                                   timestamp: frame.timestamp, arrivalRadius: 0)
     }

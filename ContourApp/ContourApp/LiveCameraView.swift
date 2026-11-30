@@ -132,6 +132,7 @@ struct LiveCameraView: View {
 
     /// The main dock button: Stop while anything is running, otherwise the next thing to do.
     private func performPrimaryAction() {
+        DebugTrace.log("ui.primary", ["action": primaryAction.title])
         if experience.busy { experience.stop(aloud: true) }
         else if canRetryCamera { experience.setActive(true) }
         else if !experience.ready { return }
@@ -504,6 +505,7 @@ struct LiveCameraView: View {
             // Otherwise it's the main button, like Stop during guidance. Handling it also
             // keeps the system from playing or pausing other audio instead.
             .accessibilityAction(.magicTap) {
+                DebugTrace.log("ui.magicTap", ["inPlan": experience.plan != nil])
                 if experience.plan != nil { experience.next() }
                 else if didLaunch || canRetryCamera { performPrimaryAction() }
             }
@@ -518,6 +520,9 @@ struct LiveCameraView: View {
             .task { await pipeline.guidanceStatus.run() }
             .task(id: experience.ready) { updateCameraLaunch() }
             .task(id: selectionAnimationKey) { updateButtonPanel() }
+            #if DEBUG
+            .onChange(of: experience.displayStatus, initial: true) { _, line in DebugTrace.log("status", ["line": line]) }
+            #endif
             .onChange(of: experience.status) { _, message in
                 // State transitions only; tracking's per-frame output stays in the feedback engine.
                 // VoiceRequest announces listening before it opens the microphone.
@@ -525,11 +530,15 @@ struct LiveCameraView: View {
                 // left out: arrival stays set until the next guidance, past a Stop.
                 if !experience.listening && !experience.speaksOwnStatus && !(message.hasPrefix("Reached ")
                     && (pipeline.feedback as? LiveFeedbackEngine)?.voiceEnabled == true) {
+                    DebugTrace.log("vo.announce", ["text": message, "voiceOver": UIAccessibility.isVoiceOverRunning])
                     UIAccessibility.post(notification: .announcement, argument: message)
                 }
             }
             .onChange(of: experience.error) { _, error in
-                if let error { UIAccessibility.post(notification: .announcement, argument: error) }
+                if let error {
+                    DebugTrace.log("ui.error", ["error": error, "voiceOver": UIAccessibility.isVoiceOverRunning])
+                    UIAccessibility.post(notification: .announcement, argument: error)
+                }
             }
             .onChange(of: pipeline.panelReference?.photo.id) {
                 experience.referenceChanged()
@@ -574,7 +583,10 @@ struct LiveCameraView: View {
     /// Move on comes first, so its top edge is just below the middle of the screen.
     private func planControls(progress: String) -> some View {
         VStack(spacing: 8) {
-            Button { experience.next() } label: {
+            Button {
+                DebugTrace.log("ui.moveOn", ["enabled": experience.canMoveOn])
+                experience.next()
+            } label: {
                 // Not "Next": VoiceOver reads the name out loud, and the
                 // microphone may be open.
                 Text("Move on")

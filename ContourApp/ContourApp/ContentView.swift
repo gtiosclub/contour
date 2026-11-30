@@ -27,7 +27,10 @@ struct ContentView: View {
         LiveCameraView(camera: camera, pipeline: pipeline, experience: experience)
             .onAppear { applyFeedbackSettings(); run(AppLifecycle.runs(in: scenePhase, wasRunning: false)) }
             .onDisappear { run(false) }
-            .onChange(of: scenePhase) { _, phase in run(AppLifecycle.runs(in: phase, wasRunning: running)) }
+            .onChange(of: scenePhase) { _, phase in
+                DebugTrace.log("app.phase", ["phase": "\(phase)"])
+                run(AppLifecycle.runs(in: phase, wasRunning: running))
+            }
             .onChange(of: audioEnabled) { _, _ in applyFeedbackSettings() }
             .onChange(of: voiceEnabled) { _, _ in applyFeedbackSettings() }
             .onChange(of: hapticsEnabled) { _, _ in applyFeedbackSettings() }
@@ -36,7 +39,10 @@ struct ContentView: View {
             // interruption doesn't: tracking keeps its streams and starts over when
             // ARKit comes back, so a plan can carry on.
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
-                if AppLifecycle.audioWasTaken(notification.userInfo) { experience.stop() }
+                if AppLifecycle.audioWasTaken(notification.userInfo) {
+                    DebugTrace.log("audio.taken")
+                    experience.stop()
+                }
             }
             #if !targetEnvironment(simulator)
             // After the camera's alert, so the two don't race. The simulator runs the
@@ -53,6 +59,7 @@ struct ContentView: View {
         guard value != running else { return }
         running = value
         UIApplication.shared.isIdleTimerDisabled = value
+        DebugTrace.log("app.run", ["running": value, "idleTimerDisabled": UIApplication.shared.isIdleTimerDisabled])
         experience.setActive(value)
     }
 

@@ -170,6 +170,7 @@ nonisolated final class CameraService: NSObject, CameraControl,
     /// Ends the run that failed and reports it, unless a newer run has started
     /// by the time the report reaches the main actor.
     private func fail(_ run: CameraFrameHub.Generation, _ message: String) {
+        DebugTrace.log("camera.error", ["error": message])
         frames.end()
         onMain { [frames] status in
             guard !frames.isSuperseded(run.id) else { return }
@@ -182,10 +183,12 @@ nonisolated final class CameraService: NSObject, CameraControl,
         let center = NotificationCenter.default
         let interrupted = center.addObserver(forName: AVCaptureSession.wasInterruptedNotification,
                                              object: session, queue: nil) { [weak self] _ in
+            DebugTrace.log("camera.interrupted")
             self?.onMain { $0.isInterrupted = true }
         }
         let resumed = center.addObserver(forName: AVCaptureSession.interruptionEndedNotification,
                                          object: session, queue: nil) { [weak self] _ in
+            DebugTrace.log("camera.resumed")
             self?.onMain { $0.isInterrupted = false }
         }
         let failed = center.addObserver(forName: AVCaptureSession.runtimeErrorNotification,
@@ -265,6 +268,7 @@ nonisolated final class CameraService: NSObject, CameraControl,
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        DebugTrace.cameraFrame()
         // Convert monotonic capture time to Date without substituting processing time.
         let captureTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         let age = CameraFrameHub.hostTime - captureTime
@@ -277,6 +281,7 @@ nonisolated final class CameraService: NSObject, CameraControl,
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         guard session === arSession else { return }
+        DebugTrace.cameraFrame()
         // ARFrame.timestamp uses the same host clock as sample buffers.
         let age = CameraFrameHub.hostTime - frame.timestamp
         let camera = frame.camera
@@ -304,8 +309,16 @@ nonisolated final class CameraService: NSObject, CameraControl,
         fail(run, error.localizedDescription)
     }
 
+    #if DEBUG
+    func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
+        guard session === arSession else { return }
+        DebugTrace.log("camera.arTracking", ["state": "\(camera.trackingState)"])
+    }
+    #endif
+
     func sessionWasInterrupted(_ session: ARSession) {
         guard session === arSession else { return }
+        DebugTrace.log("camera.interrupted", ["ar": true])
         onMain { $0.isInterrupted = true }
     }
 
@@ -313,6 +326,7 @@ nonisolated final class CameraService: NSObject, CameraControl,
     /// session. Subscribers stay attached and see the new identity.
     func sessionInterruptionEnded(_ session: ARSession) {
         guard session === arSession else { return }
+        DebugTrace.log("camera.resumed", ["ar": true])
         session.pause()
         arSession = nil
         startWorldTracking()
