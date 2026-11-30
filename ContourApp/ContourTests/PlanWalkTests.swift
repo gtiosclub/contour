@@ -152,6 +152,8 @@ private final class FakeSpeaker: PlanSpeaking {
     private var holding: CheckedContinuation<Void, Never>?
     var isHolding: Bool { holding != nil }
     var spoken: [String] { log.filter { !$0.hasPrefix("[") } }
+    /// When the last sentence finished.
+    private(set) var finishedAt = ContinuousClock.now
 
     func speak(_ text: String) async {
         log.append(text)
@@ -162,6 +164,7 @@ private final class FakeSpeaker: PlanSpeaking {
             try? await Task.sleep(for: .milliseconds(slow.map { text.hasPrefix($0) } == true ? 300 : 5))
         }
         log.append("[finished]")
+        finishedAt = .now
     }
 
     func finish() {
@@ -267,6 +270,20 @@ struct PlanWalkTests {
             #expect(speaker.log[index - 1] == "[finished]")
             #expect(speaker.log[index - 2].hasPrefix("Press it"))
         }
+    }
+
+    @Test("After the first key's line, which ends on next, the microphone waits out its echo")
+    func waitsOutTheEchoOfNext() async {
+        let speaker = FakeSpeaker()
+        var waits: [Duration] = []
+        let (model, _) = await scanned(speaker: speaker, next: {
+            waits.append(speaker.finishedAt.duration(to: .now))
+            return true
+        })
+        model.sayAButton()
+        await model.waitForWork()
+        #expect(waits.count == 4)
+        #expect(waits.first.map { $0 >= CameraLaunchModel.echoOfNext } == true)
     }
 
     @Test("Not hearing next means waiting, not moving on")
@@ -624,10 +641,18 @@ struct PlanWalkTests {
         let (model, _) = await scanned(tracking: panelLost ? PanelLostForever() : NoFingertipEver(),
                                        speaker: speaker, reminderDelay: .milliseconds(50))
         model.sayAButton()
-        let reminder = CameraLaunchModel.reminder(for: panelLost ? ContourPipeline.panelLost : "No fingertip seen.")
-        #expect(reminder == (panelLost ? "Can't see the panel." : "Can't see your finger."))
-        #expect(!NextWord.isIn(reminder))
-        await until { speaker.spoken.filter { $0 == reminder }.count >= 2 }
+        let gap = panelLost ? ContourPipeline.panelLost : "No fingertip seen."
+        let first = CameraLaunchModel.reminder(for: gap, inPlan: true, again: false)
+        let again = CameraLaunchModel.reminder(for: gap, inPlan: true, again: true)
+        #expect(first == (panelLost ? "Can't see the panel." : "Can't see your finger."))
+        // A finger taken away after pressing the key, before arrival fired, is how
+        // a plan gets stuck, so from the second time on that reminder says how to
+        // move on.
+        #expect(again == (panelLost ? first : "Can't see your finger. Pressed it? Tap Move on."))
+        #expect(!NextWord.isIn(first) && !NextWord.isIn(again))
+        #expect(CameraLaunchModel.reminder(for: gap, inPlan: false, again: true) == first, "Move on is only in a plan")
+        await until { speaker.spoken.filter { $0 == again }.count >= 2 }
+        #expect(speaker.spoken.first { $0.hasPrefix("Can't see") } == first)
         #expect(model.plan != nil && model.guiding && model.planIndex == 0 && model.canMoveOn)
         #expect(model.status.hasPrefix("Guiding to"), "The reminder is said, not put on screen")
         model.stop()
@@ -665,13 +690,13 @@ struct PlanWalkTests {
         model.sayAButton()
         await until { model.guiding }
         frames.send(fingertip: nil)
-        let finger = CameraLaunchModel.reminder(for: "No fingertip seen.")
+        let finger = CameraLaunchModel.reminder(for: "No fingertip seen.", inPlan: true, again: false)
         await until { speaker.isHolding && speaker.spoken.last == finger }
         let stops = speaker.stops
         frames.sendLoss()
         await until { !speaker.isHolding }
         #expect(speaker.stops > stops)
-        let panel = CameraLaunchModel.reminder(for: ContourPipeline.panelLost)
+        let panel = CameraLaunchModel.reminder(for: ContourPipeline.panelLost, inPlan: true, again: false)
         await until { speaker.isHolding && speaker.spoken.last == panel }
         #expect(model.guiding && model.plan != nil && model.planIndex == 0)
         model.stop()
@@ -728,7 +753,7 @@ struct PlanWalkTests {
         let (model, _) = await scanned(tracking: BusyLostSession(), speaker: speaker,
                                        reminderDelay: .milliseconds(50))
         model.sayAButton()
-        let reminder = CameraLaunchModel.reminder(for: ContourPipeline.panelLost)
+        let reminder = CameraLaunchModel.reminder(for: ContourPipeline.panelLost, inPlan: true, again: false)
         await until { speaker.spoken.contains(reminder) }
         model.stop()
         let said = speaker.spoken.count

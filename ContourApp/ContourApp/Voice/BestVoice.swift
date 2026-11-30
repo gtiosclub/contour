@@ -46,7 +46,11 @@ enum BestVoice {
         return (quality, voice.language == "en-US" ? 0 : 1, preferredNames.firstIndex(of: name) ?? preferredNames.count)
     }
 
-    /// Picked once, and again when voices are downloaded or removed.
+    /// Picked once, and again when voices are downloaded or removed. With no
+    /// Premium or Enhanced voice downloaded, this is the plain default one.
+    /// Download one, like Ava (Premium), in Settings > Accessibility > Read & Speak >
+    /// Voices > English. Before iOS 26 that section was Spoken Content. VoiceOver >
+    /// Speech > Voice downloads them too.
     static var voice: AVSpeechSynthesisVoice? {
         if let picked { return picked.voice }
         if observer == nil {

@@ -581,7 +581,7 @@ final class CameraLaunchModel {
     /// and again every half as long again while it goes on: 4 s, then every 6 s.
     /// Runs only while guiding, so it never talks over the plan's own sentences.
     private func remindWhileQuiet() async {
-        var quiet: (gap: String, since: ContinuousClock.Instant, wait: Duration)?
+        var quiet: (gap: String, since: ContinuousClock.Instant, reminded: Bool)?
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
             guard let gap = pipeline.guidanceGap, !Task.isCancelled else {
@@ -591,17 +591,22 @@ final class CameraLaunchModel {
             // Something else missing starts the wait over, so its reminder can't
             // land on feedback's own word about it, like the loss said at 0.4 s.
             guard let current = quiet, current.gap == gap else {
-                quiet = (gap, .now, reminderDelay)
+                quiet = (gap, .now, false)
                 continue
             }
-            guard current.since.duration(to: .now) >= current.wait else { continue }
-            await say(Self.reminder(for: gap), whileStill: gap)
-            quiet = (gap, .now, reminderDelay * 3 / 2)
+            let wait = current.reminded ? reminderDelay * 3 / 2 : reminderDelay
+            guard current.since.duration(to: .now) >= wait else { continue }
+            await say(Self.reminder(for: gap, inPlan: plan != nil, again: current.reminded), whileStill: gap)
+            quiet = (gap, .now, true)
         }
     }
 
-    nonisolated static func reminder(for gap: String) -> String {
-        gap == ContourPipeline.panelLost ? "Can't see the panel." : "Can't see your finger."
+    /// In a plan, a finger taken away after pressing the key, before arrival
+    /// fired, ends up here. Saying next does nothing until guidance ends, so
+    /// from the second reminder on, say how to move on.
+    nonisolated static func reminder(for gap: String, inPlan: Bool, again: Bool) -> String {
+        if gap == ContourPipeline.panelLost { return "Can't see the panel." }
+        return inPlan && again ? "Can't see your finger. Pressed it? Tap Move on." : "Can't see your finger."
     }
 
     /// Stops talking as soon as `gap` is over: guidance has a direction again, or
@@ -687,6 +692,10 @@ final class CameraLaunchModel {
             // this text aloud while the microphone is open.
             let lead = reached ? "Press \(step.name)" : "Guidance ended before \(step.name)"
             await announce(said, showing: "\(lead). Listening to move on.")
+            // The first key's line ends on the word the microphone listens for. On
+            // AirPods, or in a room with echo, its tail can still be heard once the
+            // microphone opens, and would skip Time Cook before it's pressed.
+            if reached && index == 0 { try? await Task.sleep(for: Self.echoOfNext) }
             guard await waitForNext() else { return }
         }
     }
@@ -700,6 +709,10 @@ final class CameraLaunchModel {
         }
         live.stop()
     }
+
+    /// More quiet after "Press it, then say next.", on top of the speaker's own
+    /// 250 ms, before the microphone opens.
+    nonisolated static let echoOfNext: Duration = .milliseconds(700)
 
     nonisolated static let cannotListen = "Can't listen. Tap Move on, below the middle of the screen."
 
