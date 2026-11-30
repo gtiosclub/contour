@@ -21,9 +21,10 @@ struct ContentView: View {
         self.pipeline = pipeline
         self.camera = camera
         #if DEBUG
-        let numbersFirst: @MainActor () -> Bool = { UserDefaults.standard.bool(forKey: CookTimePlan.numbersFirstKey) }
+        // The Demo Day microwave has no Time Cook key: 1, 3, 0, Start, checked on it Nov 30. On by default.
+        let numbersFirst: @MainActor () -> Bool = { UserDefaults.standard.object(forKey: CookTimePlan.numbersFirstKey) as? Bool ?? true }
         #else
-        let numbersFirst: @MainActor () -> Bool = { false }
+        let numbersFirst: @MainActor () -> Bool = { true }
         #endif
         _experience = State(initialValue: CameraLaunchModel(camera: camera, pipeline: pipeline,
                                                             openAI: OpenAIPlans.fromBundle(), numbersFirst: numbersFirst))

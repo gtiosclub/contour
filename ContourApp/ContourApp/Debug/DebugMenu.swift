@@ -9,7 +9,7 @@ struct DebugMenu: View {
     @State private var savedScans = 0
     @State private var savedTraces = 0
     @State private var confirmingDelete = false
-    @AppStorage(CookTimePlan.numbersFirstKey) private var numbersFirst = false
+    @AppStorage(CookTimePlan.numbersFirstKey) private var numbersFirst = true
 
     var body: some View {
         ScrollView {
