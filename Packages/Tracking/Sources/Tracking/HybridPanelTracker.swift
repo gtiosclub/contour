@@ -73,9 +73,10 @@ public actor HybridPanelTracker: PanelTracking {
     private func process(_ frame: CameraFrame, request: UInt64) async throws -> PanelObservation {
         do {
             try check(request)
+            let prediction = (alignment as? HybridAlignment)?.searchPrediction(for: frame)
             let visualResult: PanelObservation
             if guidedSearch, let features = visual as? FeaturePanelTracker,
-               let prediction = (alignment as? HybridAlignment)?.searchPrediction(for: frame) {
+               let prediction {
                 visualResult = try await features.track(frame, predictedQuad: prediction)
             } else {
                 visualResult = try await visual.track(frame)
@@ -99,6 +100,9 @@ public actor HybridPanelTracker: PanelTracking {
                 try check(request)
             }
             // Policy chooses geometry; matching evidence still describes this frame.
+            if visualResult.quad == nil, result.quad == nil {
+                result.visibilityProjection = prediction
+            }
             result.featureDiagnostics = visualResult.featureDiagnostics
             result.hybridDiagnostics?.stableFeatures = count
             alignment = policy

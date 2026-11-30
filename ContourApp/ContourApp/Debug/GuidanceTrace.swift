@@ -33,6 +33,7 @@ final class GuidanceTrace {
     private var decision = GuidanceLossEpisode.Decision.resume
     private var vetoing = false
     private var vetoed = false
+    private var drifting: PanelVisibilityAlert.Direction?
 
     /// Counts for one summary line.
     private struct Second {
@@ -159,6 +160,25 @@ final class GuidanceTrace {
         #if DEBUG
         self.gap = gap
         change("guide.gap", ["gap": gap])
+        #endif
+    }
+
+    /// The panel drifting toward the edge of the view, with the way to aim the
+    /// phone, or `nil` once it isn't. Feedback shows and says the warning.
+    func drift(_ direction: PanelVisibilityAlert.Direction?) {
+        #if DEBUG
+        guard direction != drifting else { return }
+        drifting = direction
+        change("guide.drift", ["direction": direction?.rawValue])
+        #endif
+    }
+
+    /// The panel out of view, with the way to aim the phone, or `nil` once it's
+    /// back in view. It's said with the loss announcement, or at once if that
+    /// has already been.
+    func lossDirection(_ direction: PanelVisibilityAlert.Direction?) {
+        #if DEBUG
+        change("guide.lossDirection", ["direction": direction?.rawValue])
         #endif
     }
 

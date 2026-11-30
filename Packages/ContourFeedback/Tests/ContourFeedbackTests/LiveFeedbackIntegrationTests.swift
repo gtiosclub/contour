@@ -66,6 +66,32 @@ struct LiveFeedbackIntegrationTests {
         engine.stop()
     }
 
+    @Test("A drift warning shows while guiding, never over the arrival hold")
+    func driftWarningYieldsToHold() async {
+        let engine = LiveFeedbackEngine()
+        engine.setChannels(audio: false, voice: false, haptics: false)
+        let drift = "Panel near the edge. Aim your phone a little left."
+        await engine.present(state(0.4), panelDriftWarning: drift)
+        #expect(engine.instructionText == drift)
+        await engine.present(state(0), panelDriftWarning: drift)
+        #expect(engine.instructionText == "Stop. Hold here.")
+        engine.stop()
+    }
+
+    @Test("An out-of-view warning replaces Guidance paused, once per change")
+    func lossWarning() async {
+        let engine = LiveFeedbackEngine()
+        engine.setChannels(audio: false, voice: false, haptics: false)
+        await engine.present(.outcome(.lostTracking, at: Date()))
+        #expect(engine.instructionText == "Guidance paused.")
+        let lost = "Panel out of view. Aim your phone right."
+        await engine.present(.outcome(.lostTracking, at: Date()), panelDriftWarning: nil, panelLossWarning: lost)
+        #expect(engine.instructionText == lost)
+        await engine.present(state(0.4))
+        #expect(engine.instructionText != lost)
+        engine.stop()
+    }
+
     @Test("Missing or invalid guidance resets arrival and direction; stop is repeatable")
     func reset() async {
         let engine = LiveFeedbackEngine()

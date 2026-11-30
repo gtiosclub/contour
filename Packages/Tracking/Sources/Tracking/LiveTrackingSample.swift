@@ -7,6 +7,7 @@ public struct LiveTrackingSample: Sendable {
     public let cameraFrame: CameraFrame
     public let frame: TrackingFrame
     public let panelQuad: PanelQuad?
+    public let visibilityQuad: PanelQuad?
     public let imageFingertip: ImagePoint?
     public let assessment: TrackingAssessment?
     public let registrationError: PanelTrackingError?
@@ -23,11 +24,13 @@ public struct LiveTrackingSample: Sendable {
         registrationError: PanelTrackingError? = nil,
         panelStatus: PanelObservation.Status? = nil,
         featureDiagnostics: FeatureTrackingDiagnostics? = nil,
-        hybridDiagnostics: HybridTrackingDiagnostics? = nil
+        hybridDiagnostics: HybridTrackingDiagnostics? = nil,
+        visibilityQuad: PanelQuad? = nil
     ) {
         self.cameraFrame = cameraFrame
         self.frame = frame
         self.panelQuad = panelQuad
+        self.visibilityQuad = visibilityQuad ?? panelQuad
         self.imageFingertip = imageFingertip
         self.assessment = assessment
         self.registrationError = registrationError

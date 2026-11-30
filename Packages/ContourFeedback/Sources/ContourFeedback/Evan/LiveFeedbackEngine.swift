@@ -22,6 +22,8 @@ public final class LiveFeedbackEngine: FeedbackEngine {
     @ObservationIgnored private var receivedAt: ContinuousClock.Instant?
     private var direction = ExperienceDirectionInstruction()
     private var current: GuidanceState?
+    private var panelDriftWarning: String?
+    private var panelLossWarning: String?
     public private(set) var audioEnabled = true
     public private(set) var voiceEnabled = true
     public private(set) var hapticsEnabled = true
@@ -45,21 +47,32 @@ public final class LiveFeedbackEngine: FeedbackEngine {
     isolated deinit { beatTask?.cancel(); freshnessTask?.cancel() }
 
     public func present(_ state: GuidanceState) async {
+        await present(state, panelDriftWarning: nil, panelLossWarning: nil)
+    }
+
+    public func present(_ state: GuidanceState, panelDriftWarning: String?,
+                        panelLossWarning: String? = nil) async {
         observeLifecycle()
         #if os(iOS)
         guard UIApplication.shared.applicationState == .active else { stop(); return }
         #endif
+        self.panelDriftWarning = panelDriftWarning
         if let outcome = state.outcome {
-            guard current?.outcome != outcome else { return }
+            guard current?.outcome != outcome || self.panelLossWarning != panelLossWarning else { return }
+            self.panelLossWarning = panelLossWarning
             stopPlayback()
             direction = ExperienceDirectionInstruction()
             current = state
             didReachTarget = outcome == .arrived
-            instructionText = outcome == .arrived ? "Target reached." : "Guidance paused."
+            instructionText = panelLossWarning ?? (outcome == .arrived ? "Target reached." : "Guidance paused.")
             if voiceEnabled, (outcome == .arrived && speaksArrival) || outcome == .lostTracking {
                 try? voiceOutput.start()
-                voiceOutput.update(outcome == .arrived ? .arrived : .paused,
-                                   distance: 0, at: ProcessInfo.processInfo.systemUptime)
+                if let panelLossWarning {
+                    voiceOutput.speakPanelWarning(panelLossWarning)
+                } else {
+                    voiceOutput.update(outcome == .arrived ? .arrived : .paused,
+                                       distance: 0, at: ProcessInfo.processInfo.systemUptime)
+                }
             }
             if outcome == .arrived {
                 if audioEnabled { try? audioOutput.playSuccess() }
@@ -67,6 +80,24 @@ public final class LiveFeedbackEngine: FeedbackEngine {
             } else if hapticsEnabled {
                 // Preserve existing non-arrival signals until the outcome lane replaces them.
                 outcomePlayer.play(OutcomeAnnouncer().presentation(for: outcome).haptics)
+            }
+            return
+        }
+        if state.vector == nil, let panelDriftWarning {
+            if current?.outcome != nil { stopPlayback(); direction = ExperienceDirectionInstruction() }
+            current = state
+            self.panelLossWarning = nil
+            didReachTarget = false
+            instructionText = panelDriftWarning
+            beatTask?.cancel()
+            beatTask = nil
+            audioOutput.stop()
+            hapticOutput.stop()
+            receivedAt = .now
+            startFreshnessWatch()
+            if voiceEnabled {
+                try? voiceOutput.start()
+                voiceOutput.updatePanelDriftWarning(panelDriftWarning)
             }
             return
         }
@@ -79,6 +110,7 @@ public final class LiveFeedbackEngine: FeedbackEngine {
         }
         if current?.outcome != nil { stopPlayback(); direction = ExperienceDirectionInstruction() }
         current = state
+        self.panelLossWarning = nil
         receivedAt = .now
         startFreshnessWatch()
         didReachTarget = false
@@ -116,6 +148,8 @@ public final class LiveFeedbackEngine: FeedbackEngine {
     public func stop() {
         stopPlayback()
         current = nil
+        panelDriftWarning = nil
+        panelLossWarning = nil
         direction = ExperienceDirectionInstruction()
         didReachTarget = false
         instructionText = "Press Start to begin."
@@ -142,6 +176,8 @@ public final class LiveFeedbackEngine: FeedbackEngine {
             beatTask?.cancel()
             beatTask = nil
             audioOutput.stop()
+            // The arrival hold outranks a drift warning, on screen and out loud:
+            // the voice cuts one that's playing to say Stop.
             if voiceEnabled {
                 try? voiceOutput.start()
                 voiceOutput.update(.holding, distance: 0, at: ProcessInfo.processInfo.systemUptime)
@@ -152,10 +188,11 @@ public final class LiveFeedbackEngine: FeedbackEngine {
         }
         let now = ProcessInfo.processInfo.systemUptime
         direction.update(vector, at: now)
-        instructionText = direction.text
+        instructionText = panelDriftWarning ?? direction.text
         if voiceEnabled {
             try? voiceOutput.start()
-            voiceOutput.update(direction.voiceGuidance, distance: vector.normalizedDistance, at: now)
+            voiceOutput.update(direction.voiceGuidance, distance: vector.normalizedDistance, at: now,
+                               panelDriftWarning: panelDriftWarning)
         }
         if audioEnabled { try? audioOutput.start(distance: vector.normalizedDistance, externallyClocked: true) }
         if hapticsEnabled { hapticOutput.start(distance: vector.normalizedDistance, externallyClocked: true) }

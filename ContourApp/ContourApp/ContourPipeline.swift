@@ -161,12 +161,13 @@ final class ContourPipeline {
     /// real factory. Construction errors remain explicit to the caller.
     static func live(camera: any CameraFrameSource, sessionFactory: @escaping GuidanceSessionFactory,
                      method: PanelTrackingMethod = .hybrid,
-                     options: FeatureTrackingOptions = FeatureTrackingOptions()) throws -> ContourPipeline {
+                     options: FeatureTrackingOptions = FeatureTrackingOptions(),
+                     guidanceNow: @escaping @MainActor () -> ContinuousClock.Instant = { .now }) throws -> ContourPipeline {
         let samples = GuidanceCameraSamples()
         let pipeline = ContourPipeline(surfaceUnderstanding: LiveSurfaceUnderstanding(),
             tracking: try sessionFactory(camera, method, options, { samples.set($0) }),
             feedback: LiveFeedbackEngine(), liveComponents: Set(Component.allCases), sessionFactory: sessionFactory,
-            sessionCamera: camera, trackingMethod: method, featureOptions: options)
+            sessionCamera: camera, trackingMethod: method, featureOptions: options, guidanceNow: guidanceNow)
         pipeline.guidanceSamples = samples
         return pipeline
     }
@@ -359,8 +360,9 @@ final class ContourPipeline {
     /// An outcome is presented once, not on every frame it stays true. Losing
     /// the panel for under 0.3 s changes nothing; longer quiets feedback and is
     /// announced at 0.4 s, then guidance resumes after 150 ms of usable frames.
-    /// Arriving ends the session, and so does a panel the tracker can't follow
-    /// at all, which leaves `trackingError` set.
+    /// A panel out of view counts as lost, and its announcement says which way
+    /// to aim the phone. Arriving ends the session, and so does a panel the
+    /// tracker can't follow at all, which leaves `trackingError` set.
     /// Any ending but arrival stops the vibration.
     func guide(to target: SurfaceMap.Button) async {
         guidanceArrived = false
@@ -404,6 +406,15 @@ final class ContourPipeline {
 
     nonisolated static let panelLost = "Panel lost."
 
+    /// PanelVisibilityPolicy's warnings. Directions are the upright camera's.
+    nonisolated static func panelNearEdge(_ direction: PanelVisibilityAlert.Direction) -> String {
+        "Panel near the edge. Aim your phone a little \(direction.rawValue)."
+    }
+
+    nonisolated static func panelOutOfView(_ direction: PanelVisibilityAlert.Direction) -> String {
+        "Panel out of view. Aim your phone \(direction.rawValue)."
+    }
+
     /// A lost frame has no panel to measure against. A tracked frame with no point
     /// means the panel is fine and it's the finger that wasn't seen.
     nonisolated static func gap(in frame: TrackingFrame) -> String? {
@@ -428,6 +439,12 @@ final class ContourPipeline {
         var arrived = false
         var cannotTrack = false
         let trace = GuidanceTrace(target: target, method: "\(trackingMethod)", feedback: feedback)
+        var visibility = PanelVisibilityPolicy()
+        var visibilityAlert: PanelVisibilityAlert?
+        var lastVisibilityFrame: Date?
+        // Said in place of "Guidance paused." It keeps the first direction seen
+        // until the panel is back in view.
+        var panelLossWarning: String?
         for await frame in source.frames() {
             if Task.isCancelled || generation != session { break }
             let sample = guidanceSamples?.get()
@@ -454,10 +471,40 @@ final class ContourPipeline {
                 cannotTrack = true
                 break
             }
+            // Where the panel sits in the camera's view, once per tracking sample:
+            // drifting toward an edge, or out of view and which way to aim.
+            let fresh = sample.flatMap { $0.frame.timestamp >= frame.timestamp ? $0 : nil }
+            if let fresh {
+                if fresh.frame.timestamp != lastVisibilityFrame {
+                    lastVisibilityFrame = fresh.frame.timestamp
+                    visibilityAlert = visibility.update(fresh.visibilityQuad, at: fresh.frame.timestamp)
+                    if case let .outOfView(direction) = visibilityAlert {
+                        if panelLossWarning == nil {
+                            panelLossWarning = Self.panelOutOfView(direction)
+                            trace.lossDirection(direction)
+                        }
+                    } else if fresh.visibilityQuad != nil, panelLossWarning != nil {
+                        panelLossWarning = nil
+                        trace.lossDirection(nil)
+                    }
+                }
+            } else {
+                visibilityAlert = visibility.update(nil, at: frame.timestamp)
+            }
+            let drift: PanelVisibilityAlert.Direction? = if case let .drifting(direction) = visibilityAlert {
+                direction
+            } else {
+                nil
+            }
+            trace.drift(drift)
             // MockGuidance's immediate arrival is only a geometric candidate.
-            // This policy is the sole authority that can confirm the dwell.
+            // This policy is the sole authority that can confirm the dwell. A panel
+            // out of view is lost even if the tracker kept a frame, so it's ridden
+            // out, goes quiet and is announced like any other loss.
             let now = guidanceNow()
-            let state = arrivalHold.update(arrivalCandidate(for: frame, target: target, trace: trace), at: now)
+            let candidate = panelLossWarning == nil ? arrivalCandidate(for: frame, target: target, trace: trace)
+                : .outcome(.lostTracking, at: frame.timestamp)
+            let state = arrivalHold.update(candidate, at: now)
             let decision = loss.update(isUsable: state.outcome != .lostTracking, at: now)
             trace.frame(frame, sample: sample?.frame.timestamp == frame.timestamp ? sample : nil, state: state,
                         decision: decision, status: hybridStatus, at: now)
@@ -483,6 +530,12 @@ final class ContourPipeline {
                 // Still lost, or not yet steadily back. Recovery frames don't
                 // count toward the dwell.
                 arrivalHold.reset()
+                // The panel left the view after "Guidance paused." was said, so
+                // say which way to aim. The engine says each warning once.
+                if announced == .lostTracking, let panelLossWarning, let live = feedback as? LiveFeedbackEngine {
+                    await live.present(.outcome(.lostTracking, at: frame.timestamp), panelDriftWarning: nil,
+                                       panelLossWarning: panelLossWarning)
+                }
                 continue
             case .announceLoss:
                 guidanceGap = Self.panelLost
@@ -494,15 +547,20 @@ final class ContourPipeline {
                     trace.gap(gap)
                 }
             }
-            if frame.trackingQuality != .lost, let sample, sample.frame.timestamp >= frame.timestamp {
-                guidanceTargetFrame = GuidanceTargetFrame(sample: sample, target: target, sessionID: session)
+            if frame.trackingQuality != .lost, panelLossWarning == nil, let fresh {
+                guidanceTargetFrame = GuidanceTargetFrame(sample: fresh, target: target, sessionID: session)
             } else {
                 guidanceTargetFrame = nil
             }
 
             if let outcome = state.outcome, outcome == announced { continue }
             announced = state.outcome
-            await feedback.present(state)
+            if let live = feedback as? LiveFeedbackEngine {
+                await live.present(state, panelDriftWarning: drift.map(Self.panelNearEdge),
+                                   panelLossWarning: state.outcome == .lostTracking ? panelLossWarning : nil)
+            } else {
+                await feedback.present(state)
+            }
             if state.outcome == .arrived {
                 guard generation == session, !Task.isCancelled else { break }
                 arrived = true

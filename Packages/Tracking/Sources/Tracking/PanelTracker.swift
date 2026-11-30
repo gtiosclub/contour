@@ -54,6 +54,7 @@ public struct PanelObservation: Hashable, Sendable {
     /// `0...1`; `0` when lost.
     public let confidence: Double
     public let status: Status
+    var visibilityProjection: PanelQuad? = nil
     public var featureDiagnostics: FeatureTrackingDiagnostics? = nil
     public var hybridDiagnostics: HybridTrackingDiagnostics? = nil
 
