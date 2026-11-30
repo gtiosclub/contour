@@ -30,6 +30,7 @@ public actor FeaturePanelTracker: CalibratablePanelTracking {
     private struct Session {
         let id: UInt64
         let backend: FeatureBackend
+        let referencePoints: [PanelPoint?]
     }
 
     public let options: FeatureTrackingOptions
@@ -60,7 +61,7 @@ public actor FeaturePanelTracker: CalibratablePanelTracking {
         let id = generation
 
         let quad = reference.detection.quad
-        guard PanelHomography.isValid(quad) else { throw PanelTrackingError.invalidReferenceQuad }
+        guard let homography = try? PanelHomography(quad: quad) else { throw PanelTrackingError.invalidReferenceQuad }
         guard let source = CGImageSourceCreateWithData(reference.photo.data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw PanelTrackingError.unreadableReferencePhoto
@@ -79,7 +80,10 @@ public actor FeaturePanelTracker: CalibratablePanelTracking {
               backend.register(prepared, corners: prepared.pixels(of: quad)) else {
             throw PanelTrackingError.registrationFailed
         }
-        session = Session(id: id, backend: backend)
+        let referencePoints = backend.referencePoints().map {
+            homography.panelPoint(for: prepared.normalized($0))
+        }
+        session = Session(id: id, backend: backend, referencePoints: referencePoints)
     }
 
     /// Locate the panel in one camera frame.
@@ -88,16 +92,35 @@ public actor FeaturePanelTracker: CalibratablePanelTracking {
     /// found. Throws only for cancellation and for results that no longer
     /// belong to the current reference.
     public func track(_ frame: CameraFrame) async throws -> PanelObservation {
+        try await track(frame, predictedQuad: nil)
+    }
+
+    func track(_ frame: CameraFrame, predictedQuad: PanelQuad?) async throws -> PanelObservation {
         guard let current = session else { return .lost(.notStarted, at: frame.timestamp) }
         let started = ContinuousClock.now
-
         let upright = CIImage(cvPixelBuffer: frame.pixelBuffer).oriented(frame.orientation)
-        let prepared = await Self.prepare(upright, maximumDimension: maximumDimension)
+
+        if let predictedQuad, let crop = Self.searchRegion(for: predictedQuad, in: upright.extent) {
+            let local = try await match(upright.cropped(to: crop), frame: frame, session: current,
+                                        fullExtent: upright.extent, started: started, label: "Predicted region")
+            if let quad = local.quad, local.confidence >= 0.7,
+               Self.agrees(quad, with: predictedQuad) {
+                return local
+            }
+            return try await match(upright, frame: frame, session: current,
+                                   fullExtent: upright.extent, started: started, label: "Full-frame retry")
+        }
+        return try await match(upright, frame: frame, session: current,
+                               fullExtent: upright.extent, started: started, label: nil)
+    }
+
+    private func match(_ image: CIImage, frame: CameraFrame, session current: Session,
+                       fullExtent: CGRect, started: ContinuousClock.Instant,
+                       label: String?) async throws -> PanelObservation {
+        let prepared = await Self.prepare(image, maximumDimension: maximumDimension)
         await afterPreparation?()
         try Task.checkCancellation()
-        // Actor reentrancy: start/stop may have run while the image was prepared.
         guard session?.id == current.id else { throw PanelTrackingError.superseded }
-
         guard let prepared else {
             var lost = PanelObservation.lost(.trackerFailed, at: frame.timestamp)
             lost.featureDiagnostics = Self.diagnostics(nil, inliers: [], message: "Frame could not be prepared",
@@ -105,12 +128,20 @@ public actor FeaturePanelTracker: CalibratablePanelTracking {
             return lost
         }
 
+        func fullPoint(_ pixel: CFTPoint) -> ImagePoint {
+            let local = prepared.normalized(pixel)
+            let crop = image.extent
+            return ImagePoint(x: (crop.minX - fullExtent.minX + local.x * crop.width) / fullExtent.width,
+                              y: (fullExtent.maxY - crop.maxY + local.y * crop.height) / fullExtent.height)
+        }
+
         let match = current.backend.match(prepared)
-        let inliers = match.inliers.map(prepared.normalized)
+        let inliers = match.inliers.map(fullPoint)
+        let referenceInliers = match.ids.compactMap { current.referencePoints[Int($0)] }
         var observation: PanelObservation
         switch match.status {
         case CFT_STATUS_OK:
-            let corners = match.corners.map(prepared.normalized)
+            let corners = match.corners.map(fullPoint)
             let quad = PanelQuad(topLeft: corners[0], topRight: corners[1],
                                  bottomRight: corners[2], bottomLeft: corners[3])
             if PanelHomography.isValid(quad) {
@@ -130,8 +161,32 @@ public actor FeaturePanelTracker: CalibratablePanelTracking {
             : String(cString: cft_status_description(match.status))
         observation.featureDiagnostics = Self.diagnostics(match.status == CFT_STATUS_OK || match.status == CFT_STATUS_LOST
                                                           ? match.result : nil,
-                                                          inliers: inliers, message: message, since: started)
+                                                          inliers: inliers, message: label.map { "\($0): \(message)" } ?? message,
+            since: started, referenceInliers: referenceInliers.count == inliers.count ? referenceInliers : [])
         return observation
+    }
+
+    private static func searchRegion(for quad: PanelQuad, in extent: CGRect) -> CGRect? {
+        let points = [quad.topLeft, quad.topRight, quad.bottomRight, quad.bottomLeft]
+        guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+        let x = points.map(\.x)
+        let y = points.map(\.y)
+        let left = x.min()!, right = x.max()!, top = y.min()!, bottom = y.max()!
+        let width = (right - left) * extent.width
+        let height = (bottom - top) * extent.height
+        let box = CGRect(x: extent.minX + left * extent.width, y: extent.maxY - bottom * extent.height,
+                         width: width, height: height)
+        let crop = box.insetBy(dx: -max(20, width * 0.15), dy: -max(20, height * 0.15))
+            .integral.intersection(extent)
+        guard !crop.isNull, crop.width >= 32, crop.height >= 32,
+              crop.width * crop.height < extent.width * extent.height * 0.85 else { return nil }
+        return crop
+    }
+
+    private static func agrees(_ observed: PanelQuad, with predicted: PanelQuad) -> Bool {
+        [(observed.topLeft, predicted.topLeft), (observed.topRight, predicted.topRight),
+         (observed.bottomRight, predicted.bottomRight), (observed.bottomLeft, predicted.bottomLeft)]
+            .allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) <= 0.04 }
     }
 
     /// Drop the reference and its backend. Idempotent and never suspends.
@@ -172,7 +227,8 @@ public actor FeaturePanelTracker: CalibratablePanelTracking {
     }
 
     private static func diagnostics(_ result: CFTMatchResult?, inliers: [ImagePoint], message: String,
-                                    since started: ContinuousClock.Instant) -> FeatureTrackingDiagnostics {
+                                    since started: ContinuousClock.Instant,
+                                    referenceInliers: [PanelPoint] = []) -> FeatureTrackingDiagnostics {
         let elapsed = ContinuousClock.now - started
         let milliseconds = Double(elapsed.components.seconds) * 1000
             + Double(elapsed.components.attoseconds) / 1e15
@@ -188,7 +244,8 @@ public actor FeaturePanelTracker: CalibratablePanelTracking {
             message: message,
             inlierPoints: inliers,
             saturatedFraction: Double(result?.saturatedFraction ?? 0),
-            excludedHighlightFraction: Double(result?.excludedHighlightFraction ?? 0))
+            excludedHighlightFraction: Double(result?.excludedHighlightFraction ?? 0),
+            referenceInlierPoints: referenceInliers)
     }
 
     private static func orientation(_ orientation: PhotoOrientation) -> CGImagePropertyOrientation {
@@ -272,6 +329,7 @@ final class FeatureBackend {
         let result: CFTMatchResult
         let corners: [CFTPoint]
         let inliers: [CFTPoint]
+        let ids: [Int32]
     }
 
     private let handle: OpaquePointer
@@ -282,6 +340,7 @@ final class FeatureBackend {
         // The same extraction policy for the reference and every frame (#83).
         config.excludeHighlights = options.excludeHighlights ? 1 : 0
         config.normalizeContrast = options.normalizeContrast ? 1 : 0
+        config.useMAGSAC = options.useMAGSAC ? 1 : 0
         guard let handle = cft_create(&config) else { return nil }
         self.handle = handle
     }
@@ -297,9 +356,20 @@ final class FeatureBackend {
         let status = image.withImage { cft_match_frame(handle, $0, &result) }
         let count = Int(cft_copy_inlier_points(handle, nil, 0))
         var inliers = [CFTPoint](repeating: CFTPoint(), count: count)
-        if count > 0 { cft_copy_inlier_points(handle, &inliers, Int32(count)) }
+        var ids = [Int32](repeating: 0, count: count)
+        if count > 0 {
+            cft_copy_inlier_points(handle, &inliers, Int32(count))
+            cft_copy_inlier_feature_ids(handle, &ids, Int32(count))
+        }
         let corners = [result.corners.0, result.corners.1, result.corners.2, result.corners.3]
-        return Match(status: status, result: result, corners: corners, inliers: inliers)
+        return Match(status: status, result: result, corners: corners, inliers: inliers, ids: ids)
+    }
+
+    func referencePoints() -> [CFTPoint] {
+        let count = cft_reference_feature_count(handle)
+        var points = [CFTPoint](repeating: CFTPoint(), count: Int(count))
+        if count > 0 { cft_copy_reference_feature_points(handle, &points, count) }
+        return points
     }
 
     func observeCalibrationView() {

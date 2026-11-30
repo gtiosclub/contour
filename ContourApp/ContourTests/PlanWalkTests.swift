@@ -65,7 +65,9 @@ private struct NoFingertipEver: TrackingSource {
 /// Lost frames and never ends, like a phone pointed away from the panel.
 private struct PanelLostForever: TrackingSource {
     func frames() -> AsyncStream<TrackingFrame> {
-        AsyncStream { $0.yield(.lost(at: Date())) }
+        AsyncStream { continuation in
+            for _ in 0..<5 { continuation.yield(.lost(at: Date())) }
+        }
     }
 }
 
@@ -301,6 +303,32 @@ struct PlanWalkTests {
         model.stop()
         await model.waitForWork()
         #expect(await session.stops > stops)
+    }
+
+    @Test("Pause closes confirmation listening and Resume waits at the same step")
+    func pauseWhileWaitingForConfirmation() async {
+        let (model, finger) = await scanned(speaker: FakeSpeaker(), next: Self.hangs)
+        model.sayAButton()
+        await until { model.listening && model.canMoveOn }
+        #expect(finger.streamCount == 1)
+
+        model.pauseGuidance()
+        await model.waitForWork()
+        #expect(model.isPaused)
+        #expect(!model.listening)
+        model.next()
+        #expect(model.planIndex == 0)
+
+        model.resumeGuidance()
+        await until { model.listening && model.canMoveOn }
+        #expect(model.planIndex == 0)
+        #expect(finger.streamCount == 1)
+
+        model.next()
+        await until { model.listening && model.canMoveOn && model.planIndex == 1 }
+        #expect(finger.streamCount == 2)
+        model.stop()
+        await model.waitForWork()
     }
 
     @Test("The Next button works while listening for next")
@@ -638,10 +666,10 @@ struct PlanWalkTests {
         let (model, _) = await scanned(tracking: frames, speaker: speaker, reminderDelay: .milliseconds(50))
         model.sayAButton()
         await until { model.guiding }
-        frames.send(.lost(at: Date()))
+        for _ in 0..<5 { frames.send(.lost(at: Date())) }
         await until { speaker.isHolding }
         let stops = speaker.stops
-        frames.send(fingertip: PanelPoint(x: 0.95, y: 0.95))
+        for _ in 0..<3 { frames.send(fingertip: PanelPoint(x: 0.95, y: 0.95)) }
         await until { !speaker.isHolding }
         #expect(speaker.stops > stops)
         #expect(model.guiding && model.plan != nil && model.pipeline.guidanceGap == nil)
@@ -661,7 +689,7 @@ struct PlanWalkTests {
         let finger = CameraLaunchModel.reminder(for: "No fingertip seen.", inPlan: true)
         await until { speaker.isHolding && speaker.spoken.last == finger }
         let stops = speaker.stops
-        frames.send(.lost(at: Date()))
+        for _ in 0..<5 { frames.send(.lost(at: Date())) }
         await until { !speaker.isHolding }
         #expect(speaker.stops > stops)
         let panel = CameraLaunchModel.reminder(for: ContourPipeline.panelLost, inPlan: true)

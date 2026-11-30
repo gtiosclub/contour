@@ -141,7 +141,7 @@ final class ContourPipeline {
     /// Everything real, on `camera`: Surface Understanding reads the panel,
     /// Tracking follows it and the fingertip, and guidance vibrates.
     static func live(camera: CameraService) -> ContourPipeline {
-        let method: PanelTrackingMethod = camera.usesWorldTracking ? .hybrid : .features
+        let method: PanelTrackingMethod = camera.usesWorldTracking ? .magsacHybrid : .features
         let options = FeatureTrackingOptions()
         // The live factory supports every method; use it for the initial session
         // as well as later settings changes and independent diagnostics.
@@ -356,7 +356,7 @@ final class ContourPipeline {
     ///
     /// An outcome is presented once, not on every frame it stays true. Losing
     /// the panel quiets feedback immediately and is announced after 0.4 s, then guidance
-    /// picks up again when it's back. Arriving ends the session, and so does a
+    /// resumes after 150 ms of usable frames. Arriving ends the session, and so does a
     /// panel the tracker can't follow at all, which leaves `trackingError` set.
     /// Any ending but arrival stops the vibration.
     func guide(to target: SurfaceMap.Button) async {
@@ -419,11 +419,6 @@ final class ContourPipeline {
         var cannotTrack = false
         for await frame in source.frames() {
             if Task.isCancelled || generation != session { break }
-            if let sample = guidanceSamples?.get(), sample.frame.timestamp >= frame.timestamp {
-                guidanceTargetFrame = GuidanceTargetFrame(sample: sample, target: target, sessionID: session)
-            } else {
-                guidanceTargetFrame = nil
-            }
             if let live = source as? any GuidanceTrackingSession {
                 let failure = await live.registrationError()
                 let status = await live.hybridStatus()
@@ -447,22 +442,35 @@ final class ContourPipeline {
                 cannotTrack = true
                 break
             }
-            let gap = Self.gap(in: frame)
-            if gap != guidanceGap { guidanceGap = gap }
-            // MockGuidance's immediate arrival is only a geometric candidate.
-            // This policy is the sole authority that can confirm the dwell.
             let now = guidanceNow()
-            let state = arrivalHold.update(arrivalCandidate(for: frame, target: target), at: now)
-
-            switch loss.update(isUsable: state.outcome != .lostTracking, at: now) {
+            let decision = loss.update(isUsable: frame.trackingQuality != .lost, at: now)
+            switch decision {
             case .quiet:
-                await feedback.present(GuidanceState(timestamp: frame.timestamp, vector: nil))
+                // The preview may keep the last outline on its original image
+                // for its freshness window while spatial guidance is quiet.
+                arrivalHold.reset()
+                if let liveFeedback = feedback as? LiveFeedbackEngine {
+                    liveFeedback.quietForTrackingGap()
+                } else {
+                    await feedback.present(GuidanceState(timestamp: frame.timestamp, vector: nil))
+                }
                 continue
             case .holdingLoss:
                 continue
-            case .announceLoss, .resume:
-                break
+            case .announceLoss:
+                guidanceGap = Self.panelLost
+            case .resume:
+                let gap = Self.gap(in: frame)
+                if gap != guidanceGap { guidanceGap = gap }
             }
+            if frame.trackingQuality != .lost, let sample = guidanceSamples?.get(),
+               sample.frame.timestamp >= frame.timestamp {
+                guidanceTargetFrame = GuidanceTargetFrame(sample: sample, target: target, sessionID: session)
+            } else {
+                guidanceTargetFrame = nil
+            }
+            // Wait for stable recovery before restarting the arrival hold.
+            let state = arrivalHold.update(arrivalCandidate(for: frame, target: target), at: now)
 
             if let outcome = state.outcome, outcome == announced { continue }
             announced = state.outcome

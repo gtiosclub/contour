@@ -84,9 +84,10 @@ public final class LiveFeedbackEngine: FeedbackEngine {
     }
 
     /// Disabled channels stop immediately; enabled channels use only current guidance.
-    public func setChannels(audio: Bool, voice: Bool, haptics: Bool, intensity: Double = 0.85) {
+    public func setChannels(audio: Bool, voice: Bool, haptics: Bool, intensity: Double = 0.85, voiceRate: Float = 1) {
         audioEnabled = audio
         voiceEnabled = voice
+        voiceOutput.playbackRate = voiceRate
         hapticsEnabled = haptics
         hapticOutput.setIntensity(intensity)
         if !audio { audioOutput.stop() }
@@ -99,6 +100,15 @@ public final class LiveFeedbackEngine: FeedbackEngine {
         if !audio && !voice && !haptics { beatTask?.cancel(); beatTask = nil }
     }
 
+    /// Pause spatial feedback without cutting off the short cue already playing.
+    /// New instructions come from fresh tracking when the gap ends.
+    public func quietForTrackingGap() {
+        stopSpatialPlayback()
+        voiceOutput.beginTrackingGap()
+        current = nil
+        didReachTarget = false
+    }
+
     /// Idempotent session cleanup. A later present must supply fresh guidance.
     public func stop() {
         stopPlayback()
@@ -109,13 +119,17 @@ public final class LiveFeedbackEngine: FeedbackEngine {
     }
 
     private func stopPlayback() {
+        stopSpatialPlayback()
+        voiceOutput.stop()
+    }
+
+    private func stopSpatialPlayback() {
         beatTask?.cancel()
         beatTask = nil
         freshnessTask?.cancel()
         freshnessTask = nil
         receivedAt = nil
         audioOutput.stop()
-        voiceOutput.stop()
         hapticOutput.stop()
         outcomePlayer.stop()
     }

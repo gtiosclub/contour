@@ -30,9 +30,27 @@ struct FeaturePanelTrackerTests {
         let diagnostics = try #require(observation.featureDiagnostics)
         #expect(diagnostics.inlierCount >= 20)
         #expect(diagnostics.inlierPoints.count == diagnostics.inlierCount)
+        #expect(diagnostics.referenceInlierPoints.count == diagnostics.inlierCount)
         #expect(diagnostics.inlierPoints.allSatisfy { (0...1).contains($0.x) && (0...1).contains($0.y) })
         #expect(diagnostics.processingMilliseconds > 0)
         #expect(diagnostics.message == "ok")
+    }
+
+    @Test("Predicted search preserves upright coordinates and falls back after a bad prediction",
+          arguments: [true, false], [true, false])
+    func predictedSearch(correct: Bool, useMAGSAC: Bool) async throws {
+        var options = FeatureTrackingOptions()
+        options.useMAGSAC = useMAGSAC
+        let tracker = FeaturePanelTracker(options: options)
+        try await tracker.startTracking(Self.reference())
+        let frame = Self.camera(Fixture.liveFrame().upscaled(by: 2), orientation: .right)
+        let prediction = correct ? Self.liveQuad : PanelQuad(
+            topLeft: ImagePoint(x: 0, y: 0), topRight: ImagePoint(x: 0.2, y: 0),
+            bottomRight: ImagePoint(x: 0.2, y: 0.2), bottomLeft: ImagePoint(x: 0, y: 0.2))
+        let result = try await tracker.track(frame, predictedQuad: prediction)
+        #expect(result.status == .tracked)
+        expectQuad(result.quad, near: Self.liveQuad, within: 0.009)
+        #expect(result.featureDiagnostics?.message.hasPrefix(correct ? "Predicted region" : "Full-frame retry") == true)
     }
 
     @Test("Honors camera orientation: the panel lands where the upright image shows it",

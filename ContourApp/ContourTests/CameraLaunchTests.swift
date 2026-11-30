@@ -83,6 +83,39 @@ struct CameraLaunchTests {
         #expect(model.error == nil)
     }
 
+    @Test("Leaving a failed scan restores the idle camera instruction")
+    func leaveFailedScan() async {
+        let model = makeModel(pipeline(surface: FailingMenuSurface()))
+        await model.setActive(true).value
+        model.scan()
+        await model.waitForWork()
+        #expect(model.status == "That scan didn't work. Try again")
+
+        model.returnToScanReady()
+        await model.waitForWork()
+        #expect(model.ready && !model.busy && !model.scanning)
+        #expect(model.error == nil)
+        #expect(model.status == "Aim at the whole control panel, then scan.")
+    }
+
+    @Test("Retry scans fresh photos after the first scan finds no panel")
+    func retryAfterFailedScan() async {
+        let failures = Array(repeating: Result<SurfaceMap, SurfaceUnderstandingError>.failure(.noPanelFound),
+                             count: CameraLaunchModel.scanPhotos)
+        let sequence = ScanSequence(failures + [.success(everyKey)])
+        let model = makeModel(pipeline(surface: sequence))
+        model.scanBudget = .seconds(60)
+        await model.setActive(true).value
+        model.scan()
+        await model.waitForWork()
+        #expect(!model.hasSelectionContent)
+
+        model.scan()
+        #expect(model.busy)
+        await model.waitForWork()
+        #expect(model.hasSelectionContent)
+    }
+
     @Test("Undecodable image produces the retry message")
     func undecodableImageUsesSpokenStatus() async {
         let pipeline = ContourPipeline(
@@ -172,6 +205,55 @@ struct CameraLaunchTests {
         #expect(pipeline.guidanceArrived)
         #expect(model.status == "Reached Start.")
         #expect(!model.busy)
+    }
+
+    @Test("Typed requests ignore whitespace and route a named button without opening the microphone")
+    func typedTarget() async {
+        let pipeline = pipeline()
+        let model = makeModel(pipeline) { _ in
+            Issue.record("Typed input must not open the microphone")
+            return VoiceRequest.Heard(text: "", button: nil)
+        }
+        await model.setActive(true).value
+        model.scan()
+        await model.waitForWork()
+        let readyStatus = model.status
+        model.submitTypedRequest("   ")
+        #expect(!model.busy)
+        #expect(model.status == readyStatus)
+
+        model.submitTypedRequest("  Start  ")
+        await model.waitForWork()
+        #expect(pipeline.guidanceArrived)
+        #expect(model.status == "Reached Start.")
+        #expect(model.voiceTranscript == "Start")
+    }
+
+    @Test("Pausing preserves the reference and resumes guidance to the same target")
+    func pauseAndResume() async throws {
+        let pipeline = pipeline(tracking: HoldingLaunchFrames())
+        let model = makeModel(pipeline)
+        await model.setActive(true).value
+        model.scan()
+        await model.waitForWork()
+        let referenceID = try #require(pipeline.panelReference?.photo.id)
+        model.choose(try #require(model.map?.button(labelled: "Start")))
+        await until { model.canPause }
+
+        model.pauseGuidance()
+        await model.waitForWork()
+        #expect(model.isPaused)
+        #expect(model.ready)
+        #expect(!model.guiding)
+        #expect(pipeline.panelReference?.photo.id == referenceID)
+
+        model.resumeGuidance()
+        await until { model.guiding }
+        #expect(!model.isPaused)
+        #expect(model.status.contains("Guiding to Start"))
+        model.stop()
+        await model.waitForWork()
+        #expect(!model.hasGuidanceControls)
     }
 
     @Test("Silence and unmatched speech leave the panel available for manual selection", arguments: ["", "defrost"])
@@ -690,4 +772,8 @@ private struct FailingMenuSurface: ContourCore.SurfaceUnderstanding {
     func detectPanel(from photo: PanelPhoto) async throws -> PanelDetection {
         throw NSError(domain: "MenuScan", code: 1, userInfo: [NSLocalizedDescriptionKey: "No panel detected"])
     }
+}
+
+private struct HoldingLaunchFrames: TrackingSource {
+    func frames() -> AsyncStream<TrackingFrame> { AsyncStream { _ in } }
 }

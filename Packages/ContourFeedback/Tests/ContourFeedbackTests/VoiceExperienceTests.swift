@@ -105,3 +105,24 @@ func stopBeforeHold() {
     #expect(policy.update(.holding, distance: 0, at: 2.1, isSpeaking: true) == [.stop])
     #expect(policy.update(.paused, distance: .nan, at: 2.2, isSpeaking: true) == [.paused])
 }
+
+@Test("A brief tracking gap keeps the last spoken direction and rebases retreat")
+func voiceTrackingGap() {
+    var policy = ExperienceVoicePolicy()
+    #expect(policy.update(.direction(.left, near: true), distance: 0.1,
+                          at: 0, isSpeaking: false) == [.nearLeft])
+    policy.beginTrackingGap()
+    #expect(policy.update(.direction(.left, near: false), distance: 0.3,
+                          at: 3, isSpeaking: false) == nil)
+    #expect(policy.update(.direction(.left, near: false), distance: 0.31,
+                          at: 3.1, isSpeaking: false) == nil)
+    policy.beginTrackingGap()
+    #expect(policy.update(.direction(.right, near: true), distance: 0.12,
+                          at: 3.5, isSpeaking: true) == [.nowRight])
+    policy.beginTrackingGap()
+    #expect(policy.update(.holding, distance: 0, at: 3.9, isSpeaking: true) == [.stop])
+    policy.beginTrackingGap()
+    #expect(policy.update(.paused, distance: 0, at: 4.4, isSpeaking: true) == [.paused])
+    #expect(policy.update(.direction(.right, near: true), distance: 0.12,
+                          at: 4.8, isSpeaking: false) == [.nearRight])
+}

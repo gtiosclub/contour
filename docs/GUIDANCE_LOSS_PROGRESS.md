@@ -1,10 +1,14 @@
 # Guidance loss feedback (#92)
 
-A frame assessed as lost sends nil-vector/nil-outcome feedback immediately.
-The loss announcement follows only after 400 ms of continuous loss and plays
-once per episode. Recovery clears the episode. A missing fingertip on usable
-panel tracking stays quiet without a loss announcement; valid AR prediction and
-arrival use the existing guidance calculation.
+The first lost frame pauses tones and haptics. A short voice cue already playing
+can finish. Brief gaps keep the instruction and
+status steady. The preview may show the last verified outline on its matching
+image for up to 250 ms as the camera advances. If the panel is still lost
+after 400 ms, the app publishes the panel-loss status and plays one loss cue.
+A panel sighting starts recovery. After 150 ms of usable frames, guidance
+resumes from fresh geometry and starts a new arrival hold. An unchanged
+spoken direction stays quiet on recovery. Isolated sightings
+leave the existing episode open.
 
 `GuidanceLossEpisode` belongs to one guidance loop. Its clock is monotonic,
 with an injected clock reading for deterministic tests. No timer survives Stop

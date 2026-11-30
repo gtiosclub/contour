@@ -148,11 +148,11 @@ struct PipelineWiringTests {
                                            confidence: 1),
                           trackingQuality: .good)
         }
-        // Lost for 0.1 s (a blur), back, then lost for 0.5 s.
-        let frames = [good(0), .lost(at: at(0.05)), .lost(at: at(0.15)), good(0.2),
-                      .lost(at: at(0.3)), .lost(at: at(0.5)), .lost(at: at(0.7)), .lost(at: at(0.8))]
+        // Brief blur, stable recovery, then sustained loss with an isolated sighting.
+        let frames = [good(0), .lost(at: at(0.05)), good(0.10), good(0.25),
+                      .lost(at: at(0.3)), good(0.5), .lost(at: at(0.7)), .lost(at: at(0.8))]
         let epoch = ContinuousClock.now
-        let offsets = [0, 50, 150, 200, 300, 500, 700, 800]
+        let offsets = [0, 50, 100, 250, 300, 500, 700, 800]
         var index = 0
         let pipeline = ContourPipeline(
             surfaceUnderstanding: MockSurfaceUnderstanding(),
@@ -171,12 +171,12 @@ struct PipelineWiringTests {
         let received = await engine.received
         // One-shot loss playback must not be cancelled by the next lost frame.
         // The final empty state belongs to session cleanup after the stream ends.
-        try #require(received.count == 8)
-        for index in [1, 2, 4, 5, 7] {
+        try #require(received.count == 6)
+        for index in [1, 3, 5] {
             #expect(received[index].vector == nil && received[index].outcome == nil)
         }
-        #expect(received[0].vector != nil && received[3].vector != nil)
-        #expect(received[6].outcome == .lostTracking)
+        #expect(received[0].vector != nil && received[2].vector != nil)
+        #expect(received[4].outcome == .lostTracking)
     }
 
     @Test("Usable AR prediction guides normally and a missing finger stays quiet")
@@ -219,10 +219,12 @@ struct PipelineWiringTests {
         clock.offset = .milliseconds(100)
         source.send(.lost(at: Date()))
         await engine.waitForCount(2)
+        #expect(pipeline.guidanceGap == nil, "An isolated missing frame does not change the status")
         if announceBeforeStop {
             clock.offset = .milliseconds(500)
             source.send(.lost(at: Date()))
             await engine.waitForCount(3)
+            #expect(pipeline.guidanceGap == ContourPipeline.panelLost)
         }
         if replace {
             let photo = PanelPhoto(data: Data(), pixelSize: PixelSize(width: 100, height: 100), timestamp: Date())
@@ -278,7 +280,7 @@ struct PipelineWiringTests {
         default: interrupted = targetFrame(confidence: 0.1)
         }
         let script = (0..<11).map { _ in targetFrame() } + [interrupted]
-            + (0..<14).map { _ in targetFrame() }
+            + (0..<16).map { _ in targetFrame() }
         let pipeline = ContourPipeline(surfaceUnderstanding: MockSurfaceUnderstanding(),
             tracking: ScriptedFrames(script: script), feedback: engine, liveComponents: [], guidanceNow: {
                 defer { tick += 1 }

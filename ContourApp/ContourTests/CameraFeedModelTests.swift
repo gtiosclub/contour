@@ -43,7 +43,8 @@ struct CameraFeedModelTests {
             frame: TrackingFrame(timestamp: trackedFrame.timestamp, fingertip: nil,
                                  panel: .unknown, trackingQuality: .degraded),
             panelQuad: PanelQuad(topLeft: ImagePoint(x: 0.2, y: 0.2), topRight: ImagePoint(x: 0.8, y: 0.2),
-                                 bottomRight: ImagePoint(x: 0.8, y: 0.8), bottomLeft: ImagePoint(x: 0.2, y: 0.8))
+                                 bottomRight: ImagePoint(x: 0.8, y: 0.8), bottomLeft: ImagePoint(x: 0.2, y: 0.8)),
+            imageFingertip: ImagePoint(x: 0.4, y: 0.5)
         )
         let bounds = PanelRect(origin: PanelPoint(x: 0.25, y: 0.25), width: 0.5, height: 0.25)
         let button = SurfaceMap.Button(label: " Start ", bounds: bounds, confidence: 1)
@@ -64,6 +65,7 @@ struct CameraFeedModelTests {
         try await waitUntil { model.preview?.marker?.sessionID == 42 }
         #expect(model.image?.width == 24)
         #expect(model.preview?.marker?.title == "Start")
+        #expect(model.preview?.marker?.fingertip == ImagePoint(x: 0.4, y: 0.5))
 
         stream.yield(try frame(time: 0.5))
         try await waitUntil { model.image?.width == 32 }
