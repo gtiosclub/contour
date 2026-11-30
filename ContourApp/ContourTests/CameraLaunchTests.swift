@@ -277,6 +277,29 @@ struct CameraLaunchTests {
         #expect(model.voiceLevel == 0)
     }
 
+    @Test("What was heard leaves the screen once a plan starts")
+    func transcriptClearsWhenAPlanStarts() async {
+        let request = "cook for a minute and a half"
+        let speaker = RecordingSpeaker()
+        // The plan's first sentence is held, so the plan is still running when checked.
+        speaker.held = "Cook for"
+        let model = CameraLaunchModel(camera: CameraService(), pipeline: pipeline(surface: ScanSequence([.success(everyKey)])),
+                                      listenWithUpdates: { _, report in
+            report(.transcript(request))
+            report(.level(0.5))
+            return VoiceRequest.Heard(text: request, button: nil)
+        }, speaker: speaker)
+        await model.setActive(true).value
+        model.scan()
+        await model.waitForWork()
+        model.sayAButton()
+        await until { speaker.isHolding }
+        #expect(model.plan != nil)
+        #expect(model.voiceTranscript.isEmpty && model.voiceLevel == 0)
+        model.stop()
+        await model.waitForWork()
+    }
+
     @Test("Backgrounding cancels listening and foregrounding allows another request")
     func cancelAndResume() async {
         let gate = ListeningGate()

@@ -460,7 +460,15 @@ final class CameraLaunchModel {
         if openAI != nil { planNote = "Plan from phone" }
     }
 
+    /// What was heard stays on screen only until it's acted on: a plan starts, or
+    /// there's nothing to guide.
+    private func clearHeard() {
+        voiceTranscript = ""
+        voiceLevel = 0
+    }
+
     private func start(_ plan: CookTimePlan, referenceID: UUID?) async {
+        clearHeard()
         self.plan = plan
         planIndex = 0
         planReferenceID = referenceID
@@ -472,6 +480,7 @@ final class CameraLaunchModel {
     /// be silently wrong, so its whole plan is said out loud before the first key.
     private func ask(_ openAI: OpenAIPlans, _ request: String, map: SurfaceMap, referenceID: UUID?) async {
         guard !CookTime.mentionsATime(request) else {
+            clearHeard()
             notePhonePlan()
             await announce("I only know a minute and a half, 2 minutes or 30 seconds, so I won't guess that.")
             return
@@ -492,15 +501,18 @@ final class CameraLaunchModel {
         guard !plan.steps.isEmpty else {
             // Nothing to guide, so a sentence like "Press 1, 0, 0" would leave a finger
             // looking on its own. Only a reason that names no key is said.
+            clearHeard()
             await announce(OpenAIPlans.soundsLikeKeys(plan.say, in: map) ? "OpenAI didn't find a plan for that." : plan.say)
             return
         }
         guard plan.steps.count <= OpenAIPlans.maxSteps else {
+            clearHeard()
             await announce("OpenAI's plan has \(plan.steps.count) steps. That's too many to trust, so I won't run it.")
             return
         }
         switch CookTimePlan.make(serverSteps: plan.steps, in: map) {
         case .missing(let sentence):
+            clearHeard()
             await announce(sentence)
         case .plan(let plan):
             await start(plan, referenceID: referenceID)

@@ -425,6 +425,7 @@ struct OpenAIVoiceFlowTests {
         #expect(r.finger.streamCount == 0)
         #expect(r.model.planNote == "Plan from phone")
         #expect(r.speaker.spoken == ["I only know a minute and a half, 2 minutes or 30 seconds, so I won't guess that."])
+        #expect(r.model.voiceTranscript.isEmpty)
     }
 
     @Test("A button the phone is sure of doesn't reach the server",
@@ -568,6 +569,7 @@ struct OpenAIVoiceFlowTests {
         await r.model.waitForWork()
         #expect(r.finger.streamCount == (runs ? count : 0))
         #expect(r.model.planNote == "Plan from OpenAI")
+        #expect(r.model.voiceTranscript.isEmpty)
         if !runs {
             #expect(r.speaker.spoken.last == "OpenAI's plan has \(count) steps. That's too many to trust, so I won't run it.")
             #expect(r.model.plan == nil)
@@ -599,6 +601,7 @@ struct OpenAIVoiceFlowTests {
         #expect(r.speaker.spoken == ["Asking OpenAI.", CookTimePlan.noClearKey(for: ["Time Cook"])])
         #expect(r.finger.streamCount == 0)
         #expect(r.model.plan == nil)
+        #expect(r.model.voiceTranscript.isEmpty)
     }
 
     @Test("No steps, no match: keeps the server's sentence and guides nowhere")
@@ -613,6 +616,7 @@ struct OpenAIVoiceFlowTests {
         #expect(r.model.planNote == "Plan from OpenAI")
         #expect(r.model.status == server.say)
         #expect(r.speaker.spoken == ["Asking OpenAI.", server.say])
+        #expect(r.model.voiceTranscript.isEmpty)
     }
 
     @Test("No steps, but the sentence names keys: it isn't said, so it can't sound like a plan", arguments: [
