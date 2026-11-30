@@ -46,10 +46,18 @@ scan/guide flow.
 
 ## Production methods and lifetime (#95–96)
 
-Vision, Features, and Hybrid now select real independent tracker sessions.
-Hybrid is the phone default and receives synchronized world evidence from the
-shared AR camera where supported. Without usable world evidence it relies on
-visual evidence; hardware support alone never implies calibrated prediction.
+The original full-frame **Hybrid** is the default when the camera supports AR
+world tracking, and receives synchronized world evidence from the shared AR
+camera. Without usable world evidence it relies on visual evidence; hardware
+support alone never implies calibrated prediction. Cameras without world
+tracking start with OpenCV surface features.
+
+The **Tracking method** picker also offers hybrid with predicted search, with
+classic RANSAC or with MAGSAC. Recent verified world geometry proposes a crop
+for visual matching; if that crop does not produce an agreeing fit, matching
+retries on the full frame, and the world-only bridge expires after 500 ms
+without visual verification. Full-frame OpenCV features and Vision are also
+offered. Each selection starts an independent tracking session.
 Highlight exclusion and contrast options apply to the selected feature backend.
 AR-owned capture does not support the AV exposure controls.
 

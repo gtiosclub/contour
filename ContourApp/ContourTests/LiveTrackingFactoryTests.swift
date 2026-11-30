@@ -12,7 +12,8 @@ import simd
 @Suite("Live tracking factory integration")
 struct LiveTrackingFactoryTests {
     @Test("The live factory delivers matching evidence and honors highlight options",
-          arguments: [PanelTrackingMethod.features, .hybrid], [true, false])
+          arguments: [PanelTrackingMethod.features, .hybrid, .guidedHybrid, .magsacHybrid],
+                     [true, false])
     func realMatching(method: PanelTrackingMethod, excludeHighlights: Bool) async throws {
         let frame = try texturedFrame()
         let camera = FactoryCamera(frame: frame)
@@ -35,7 +36,7 @@ struct LiveTrackingFactoryTests {
         #expect(sample.featureDiagnostics?.inlierCount ?? 0 >= 12)
         let fraction = try #require(sample.featureDiagnostics?.excludedHighlightFraction)
         #expect(excludeHighlights ? fraction > 0 : fraction == 0)
-        if method == .hybrid {
+        if method.usesHybridAlignment {
             #expect(sample.hybridDiagnostics?.source == .unavailable)
             #expect(sample.hybridDiagnostics?.message.contains("no world data") == true)
             #expect(sample.hybridDiagnostics?.calibrationReady == false)

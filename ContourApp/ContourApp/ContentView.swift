@@ -9,6 +9,7 @@ struct ContentView: View {
     let camera: CameraService
     @AppStorage(FeedbackPreferenceKeys.audio) private var audioEnabled = true
     @AppStorage(FeedbackPreferenceKeys.voice) private var voiceEnabled = true
+    @AppStorage(FeedbackPreferenceKeys.voiceSpeed) private var voiceSpeed = GuidanceVoiceSpeed.normal
     @AppStorage(FeedbackPreferenceKeys.haptics) private var hapticsEnabled = true
     @AppStorage(FeedbackPreferenceKeys.intensity) private var hapticIntensity = 0.85
     @State private var experience: CameraLaunchModel
@@ -33,6 +34,7 @@ struct ContentView: View {
             }
             .onChange(of: audioEnabled) { _, _ in applyFeedbackSettings() }
             .onChange(of: voiceEnabled) { _, _ in applyFeedbackSettings() }
+            .onChange(of: voiceSpeed) { _, _ in applyFeedbackSettings() }
             .onChange(of: hapticsEnabled) { _, _ in applyFeedbackSettings() }
             .onChange(of: hapticIntensity) { _, _ in applyFeedbackSettings() }
             // Only audio taken by a call or Siri stops the request. A camera
@@ -65,7 +67,7 @@ struct ContentView: View {
 
     private func applyFeedbackSettings() {
         (pipeline.feedback as? LiveFeedbackEngine)?.setChannels(audio: audioEnabled, voice: voiceEnabled,
-            haptics: hapticsEnabled, intensity: hapticIntensity)
+            haptics: hapticsEnabled, intensity: hapticIntensity, voiceRate: voiceSpeed.multiplier)
     }
 }
 

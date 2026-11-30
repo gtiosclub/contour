@@ -148,12 +148,13 @@ struct PipelineWiringTests {
                                            confidence: 1),
                           trackingQuality: .good)
         }
-        // Lost for 0.1 s (a hand passing over), back, then lost for 0.5 s.
+        // Lost for 0.1 s (a hand passing over), back, then lost for 0.5 s with
+        // one sighting after it went quiet, which doesn't end that loss.
         let frames = [good(0), .lost(at: at(0.05)), .lost(at: at(0.15)), good(0.2),
-                      .lost(at: at(0.3)), .lost(at: at(0.5)), .lost(at: at(0.65)),
+                      .lost(at: at(0.3)), .lost(at: at(0.5)), .lost(at: at(0.65)), good(0.68),
                       .lost(at: at(0.7)), .lost(at: at(0.8))]
         let epoch = ContinuousClock.now
-        let offsets = [0, 50, 150, 200, 300, 500, 650, 700, 800]
+        let offsets = [0, 50, 150, 200, 300, 500, 650, 680, 700, 800]
         var index = 0
         // The status line's gap as each frame comes in, before it's handled.
         var gaps: [String?] = []
@@ -175,15 +176,16 @@ struct PipelineWiringTests {
         #expect(await engine.outcomes == [.lostTracking])
         let received = await engine.received
         // Nothing is presented while a loss is under 300 ms, so what was playing
-        // goes on. One-shot loss playback must not be cancelled by the next lost
+        // goes on. It goes quiet once, and the sighting after that presents
+        // nothing. One-shot loss playback must not be cancelled by the next lost
         // frame. The final empty state belongs to session cleanup.
         try #require(received.count == 5)
         #expect(received[0].vector != nil && received[1].vector != nil)
         #expect(received[2].vector == nil && received[2].outcome == nil)
         #expect(received[3].outcome == .lostTracking)
         #expect(received[4].vector == nil && received[4].outcome == nil)
-        // "Panel lost." shows only once the loss has lasted 300 ms.
-        #expect(gaps == [nil, nil, nil, nil, nil, nil, nil, ContourPipeline.panelLost, ContourPipeline.panelLost])
+        // "Panel lost." shows only with the announcement, at 400 ms.
+        #expect(gaps == [nil, nil, nil, nil, nil, nil, nil, nil, nil, ContourPipeline.panelLost])
         #expect(pipeline?.guidanceGap == ContourPipeline.panelLost)
     }
 
@@ -235,9 +237,11 @@ struct PipelineWiringTests {
         source.send(.lost(at: Date()))
         source.send(.lost(at: Date()))
         await engine.waitForCount(2)
+        #expect(pipeline.guidanceGap == nil, "Going quiet leaves the status line alone")
         if announceBeforeStop {
             source.send(.lost(at: Date()))
             await engine.waitForCount(3)
+            #expect(pipeline.guidanceGap == ContourPipeline.panelLost)
         }
         if replace {
             let photo = PanelPhoto(data: Data(), pixelSize: PixelSize(width: 100, height: 100), timestamp: Date())
@@ -292,7 +296,7 @@ struct PipelineWiringTests {
         default: interrupted = targetFrame(confidence: 0.1)
         }
         let script = (0..<11).map { _ in targetFrame() } + [interrupted]
-            + (0..<14).map { _ in targetFrame() }
+            + (0..<16).map { _ in targetFrame() }
         let pipeline = ContourPipeline(surfaceUnderstanding: MockSurfaceUnderstanding(),
             tracking: ScriptedFrames(script: script), feedback: engine, liveComponents: [], guidanceNow: {
                 defer { tick += 1 }

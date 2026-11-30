@@ -54,6 +54,14 @@ struct ExperienceVoicePolicy {
     private var lastCueTime = 0.0
     private var closestDistance: Double?
     private var previousDistance: Double?
+    private var recoveringFromGap = false
+
+    mutating func beginTrackingGap() {
+        recoveringFromGap = true
+        // A distance change across missing frames is not observed retreat.
+        previousDistance = nil
+        closestDistance = nil
+    }
 
     mutating func update(_ guidance: ExperienceVoiceGuidance, distance: Double,
                          at time: TimeInterval, isSpeaking: Bool) -> [ExperienceVoiceCue]? {
@@ -70,6 +78,14 @@ struct ExperienceVoicePolicy {
             closestDistance = nil
         }
         let old = previous
+        if recoveringFromGap {
+            recoveringFromGap = false
+            if case let .direction(oldDirection, _) = old,
+               case let .direction(newDirection, _) = current, oldDirection == newDirection {
+                previous = current
+                return nil
+            }
+        }
         var cues: [ExperienceVoiceCue]?
         if current != old {
             switch current {
@@ -120,6 +136,8 @@ public final class VoiceExperienceEngine {
     @ObservationIgnored private var playbackTask: Task<Void, Never>?
     @ObservationIgnored private var playbackID: UUID?
 
+    public var playbackRate: Float = 1
+
     public init() {}
 
     isolated deinit {
@@ -137,6 +155,7 @@ public final class VoiceExperienceEngine {
                     throw VoiceError.missingClip(cue.rawValue)
                 }
                 let player = try AVAudioPlayer(contentsOf: url)
+                player.enableRate = true
                 guard player.prepareToPlay() else { throw VoiceError.playbackFailed }
                 players[cue] = player
             }
@@ -167,6 +186,7 @@ public final class VoiceExperienceEngine {
             for cue in cues {
                 guard !Task.isCancelled, let player = self?.players[cue] else { return }
                 player.currentTime = 0
+                player.rate = self?.playbackRate ?? 1
                 guard player.play() else {
                     self?.failPlayback(id: id)
                     return
@@ -181,6 +201,11 @@ public final class VoiceExperienceEngine {
             self.playbackTask = nil
             self.playbackID = nil
         }
+    }
+
+    /// Preserve the current cue and direction history while tracking recovers.
+    func beginTrackingGap() {
+        policy.beginTrackingGap()
     }
 
     public func stop() {

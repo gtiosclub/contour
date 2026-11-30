@@ -333,6 +333,32 @@ struct PlanWalkTests {
         #expect(await session.stops > stops)
     }
 
+    @Test("Pause closes confirmation listening and Resume waits at the same step")
+    func pauseWhileWaitingForConfirmation() async {
+        let (model, finger) = await scanned(speaker: FakeSpeaker(), next: Self.hangs)
+        model.sayAButton()
+        await until { model.listening && model.canMoveOn }
+        #expect(finger.streamCount == 1)
+
+        model.pauseGuidance()
+        await model.waitForWork()
+        #expect(model.isPaused)
+        #expect(!model.listening)
+        model.next()
+        #expect(model.planIndex == 0)
+
+        model.resumeGuidance()
+        await until { model.listening && model.canMoveOn }
+        #expect(model.planIndex == 0)
+        #expect(finger.streamCount == 1)
+
+        model.next()
+        await until { model.listening && model.canMoveOn && model.planIndex == 1 }
+        #expect(finger.streamCount == 2)
+        model.stop()
+        await model.waitForWork()
+    }
+
     @Test("The Next button works while listening for next")
     func nextWhileListening() async {
         let speaker = FakeSpeaker()
@@ -673,7 +699,7 @@ struct PlanWalkTests {
         frames.sendLoss()
         await until { speaker.isHolding }
         let stops = speaker.stops
-        frames.send(fingertip: PanelPoint(x: 0.95, y: 0.95))
+        for _ in 0..<3 { frames.send(fingertip: PanelPoint(x: 0.95, y: 0.95)) }
         await until { !speaker.isHolding }
         #expect(speaker.stops > stops)
         #expect(model.guiding && model.plan != nil && model.pipeline.guidanceGap == nil)

@@ -22,12 +22,22 @@ public protocol CalibratablePanelTracking: PanelTracking {
 public enum PanelTrackingMethod: String, CaseIterable, Hashable, Sendable {
     case vision = "Vision rectangle (comparison)"
     case features = "OpenCV surface features"
+    case guidedHybrid = "Hybrid with predicted search"
+    case magsacHybrid = "Hybrid with predicted search and MAGSAC"
     case hybrid = "Hybrid surface + world tracking"
+
+    public var usesHybridAlignment: Bool {
+        switch self {
+        case .vision, .features: false
+        case .hybrid, .guidedHybrid, .magsacHybrid: true
+        }
+    }
 }
 
 public struct FeatureTrackingOptions: Hashable, Sendable {
     public var excludeHighlights: Bool
     public var normalizeContrast: Bool
+    public var useMAGSAC: Bool = false
 
     public init(excludeHighlights: Bool = true, normalizeContrast: Bool = false) {
         self.excludeHighlights = excludeHighlights

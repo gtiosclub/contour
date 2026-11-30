@@ -30,7 +30,31 @@ final class CameraLaunchModel {
     /// "Plan from OpenAI" or "Plan from phone". `nil` with no OpenAI set up.
     private(set) var planNote: String?
     private let openAI: OpenAIPlans?
+    private struct GuidancePosition {
+        let button: SurfaceMap.Button
+        let referenceID: UUID?
+    }
+
+    private var currentTarget: GuidancePosition?
+    private var pausedTarget: GuidancePosition?
+    private var pausedAfterStep = false
+    private var waitingForNext = false
     private var speaking = false
+    private var repeatTask: Task<Void, Never>?
+
+    var guidanceTargetName: String? { (pausedTarget ?? currentTarget)?.button.label }
+
+    var guidanceInstruction: String {
+        if guiding, let feedback = pipeline.feedback as? LiveFeedbackEngine {
+            return [feedback.instructionText, pipeline.guidanceGap].compactMap { $0 }.joined(separator: " ")
+        }
+        return status
+    }
+
+    var isPaused: Bool { pausedTarget != nil }
+    var canPause: Bool { currentTarget != nil && (guiding || waitingForNext) }
+    var hasGuidanceControls: Bool { currentTarget != nil || isPaused }
+    var canRepeat: Bool { currentTarget != nil && !speaking && (!listening || waitingForNext) }
     private(set) var voiceTranscript = ""
     private(set) var voiceLevel = 0.0
     private let listen: VoiceRequest.Listener
@@ -91,7 +115,7 @@ final class CameraLaunchModel {
 
     /// This model is saying its status out loud, so VoiceOver shouldn't read it
     /// on top, and can't be reading it when the microphone opens.
-    var speaksOwnStatus: Bool { speaking || plan != nil }
+    var speaksOwnStatus: Bool { speaking || (plan != nil && !isPaused) }
 
     var map: SurfaceMap? { pipeline.panelReference?.detection.map }
     /// Current reference/readiness owns selection availability, including manual
@@ -102,7 +126,7 @@ final class CameraLaunchModel {
     }
 
     @discardableResult
-    func setActive(_ value: Bool) -> Task<Void, Never> {
+    func setActive(_ value: Bool, restartCamera: Bool = false) -> Task<Void, Never> {
         active = value
         ready = false
         let previous = transition
@@ -117,7 +141,13 @@ final class CameraLaunchModel {
                 await camera.stop()
             } else if active {
                 do {
-                    if usesCamera { try await camera.start() }
+                    if usesCamera {
+                        if restartCamera {
+                            await camera.stop()
+                            guard lifecycleID == id, active else { return }
+                        }
+                        try await camera.start()
+                    }
                     guard lifecycleID == id, active else { return }
                     DebugTrace.log("camera.ready", ["panel": map != nil])
                     ready = true
@@ -185,7 +215,13 @@ final class CameraLaunchModel {
         previous?.cancel()
         // Silence immediately, even while a camera/recognizer operation unwinds.
         (pipeline.feedback as? LiveFeedbackEngine)?.stop()
+        let repeating = repeatTask
+        repeatTask = nil
         speaker.stop()
+        currentTarget = nil
+        pausedTarget = nil
+        pausedAfterStep = false
+        waitingForNext = false
         busy = false
         listening = false
         voiceTranscript = ""
@@ -198,6 +234,7 @@ final class CameraLaunchModel {
         speaking = false
         let cleanup = Task {
             await previous?.value
+            await repeating?.value
             if endingGuidance { await pipeline.stopGuidance() }
         }
         work = cleanup
@@ -218,6 +255,16 @@ final class CameraLaunchModel {
             await cleanup.value
             guard requestID == id, !Task.isCancelled, active else { return }
             await sayUnlessVoiceOver(line)
+        }
+    }
+
+    func returnToScanReady() {
+        stopWork()
+        error = nil
+        if hasSelectionContent, let map {
+            status = Self.readyStatus(for: map)
+        } else {
+            status = "Aim at the whole control panel, then scan."
         }
     }
 
@@ -444,33 +491,115 @@ final class CameraLaunchModel {
                 return
             }
             if self.voiceTranscript.isEmpty { self.voiceTranscript = heard.text }
-            switch CookTimePlan.make(for: heard.text, in: map) {
-            case .missing(let sentence):
-                DebugTrace.log("plan.refused", ["from": "phone", "reason": sentence])
-                self.voiceTranscript = ""
-                self.notePhonePlan()
-                await self.announce(sentence)
-                return
-            case .plan(let plan):
-                self.notePhonePlan()
-                await self.start(plan, referenceID: referenceID)
-                return
-            case nil:
-                break
+            await self.routeRequest(heard, in: map, referenceID: referenceID)
+        }
+    }
+
+    func submitTypedRequest(_ input: String) {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, ready, !busy, let map, pipeline.canGuide else { return }
+        let referenceID = pipeline.panelReference?.photo.id
+        replaceWork {
+            guard self.pipeline.panelReference?.photo.id == referenceID else { return }
+            self.voiceTranscript = text
+            let heard = VoiceRequest.Heard(text: text, button: ButtonLookup.button(for: text, in: map))
+            await self.routeRequest(heard, in: map, referenceID: referenceID)
+        }
+    }
+
+    private func routeRequest(_ heard: VoiceRequest.Heard, in map: SurfaceMap, referenceID: UUID?) async {
+        switch CookTimePlan.make(for: heard.text, in: map) {
+        case .missing(let sentence):
+            DebugTrace.log("plan.refused", ["from": "phone", "reason": sentence])
+            voiceTranscript = ""
+            notePhonePlan()
+            await announce(sentence)
+            return
+        case .plan(let plan):
+            notePhonePlan()
+            await start(plan, referenceID: referenceID)
+            return
+        case nil:
+            break
+        }
+        // Any key the phone finds wins, even its guess at the next safest one: the
+        // matcher's rules, like pause never becoming Cancel, don't hold on the server.
+        if let openAI = openAI, heard.button == nil, !ButtonLookup.mentionsStopping(heard.text) {
+            await ask(openAI, heard.text, map: map, referenceID: referenceID)
+            return
+        }
+        guard let button = heard.button else {
+            voiceTranscript = ""
+            await finish("I don't see \(heard.text).")
+            return
+        }
+        notePhonePlan()
+        await guide(button, referenceID: referenceID)
+    }
+
+    func pauseGuidance() {
+        guard canPause, let target = currentTarget else { return }
+        let savedPlan = plan
+        let index = planIndex
+        let note = planNote
+        let afterStep = waitingForNext
+        stopWork(endingGuidance: false)
+        pausedTarget = target
+        pausedAfterStep = afterStep
+        plan = savedPlan
+        planIndex = index
+        planNote = note
+        status = "Guidance paused."
+    }
+
+    func resumeGuidance() {
+        guard let target = pausedTarget else { return }
+        guard pipeline.panelReference?.photo.id == target.referenceID, pipeline.canGuide else {
+            stopWork()
+            status = "Scan the panel again to resume guidance."
+            return
+        }
+        restartGuidance(at: target, afterStep: pausedAfterStep)
+    }
+
+    private func restartGuidance(at target: GuidancePosition, afterStep: Bool, repeating line: String? = nil) {
+        let savedPlan = plan
+        let index = planIndex
+        let note = planNote
+        replaceWork(endingGuidance: false) {
+            if let savedPlan {
+                if afterStep {
+                    self.currentTarget = target
+                    self.canMoveOn = true
+                    if let line { await self.announce(line) }
+                    else { await self.announce("Say next when you’re ready to move on.", showing: "Move on when you’re ready.") }
+                    guard !Task.isCancelled, await self.waitForNext() else { return }
+                }
+                await self.walk(savedPlan, from: index + (afterStep ? 1 : 0), referenceID: target.referenceID)
+            } else {
+                await self.guide(target.button, referenceID: target.referenceID)
             }
-            // Any key the phone finds wins, even its guess at the next safest one: the
-            // matcher's rules, like pause never becoming Cancel, don't hold on the server.
-            if let openAI = self.openAI, heard.button == nil, !ButtonLookup.mentionsStopping(heard.text) {
-                await self.ask(openAI, heard.text, map: map, referenceID: referenceID)
-                return
+        }
+        plan = savedPlan
+        planIndex = index
+        planReferenceID = target.referenceID
+        planNote = note
+    }
+
+    func repeatGuidance() {
+        guard canRepeat else { return }
+        if waitingForNext, let target = currentTarget {
+            restartGuidance(at: target, afterStep: true, repeating: status)
+        } else {
+            guard repeatTask == nil else { return }
+            let line = displayStatus
+            let id = requestID
+            repeatTask = Task {
+                guard requestID == id else { return }
+                defer { if requestID == id { repeatTask = nil } }
+                guard canRepeat, !waitingForNext else { return }
+                await speaker.speak(line)
             }
-            guard let button = heard.button else {
-                self.voiceTranscript = ""
-                await self.finish("I don't see \(heard.text).")
-                return
-            }
-            self.notePhonePlan()
-            await self.guide(button, referenceID: referenceID)
         }
     }
 
@@ -584,6 +713,7 @@ final class CameraLaunchModel {
 
     private func guide(_ button: SurfaceMap.Button, referenceID: UUID?) async {
         guard pipeline.panelReference?.photo.id == referenceID, !Task.isCancelled else { return }
+        currentTarget = GuidancePosition(button: button, referenceID: referenceID)
         guiding = true
         // A plan says what to do on arrival itself, so its keys only get the chime.
         (pipeline.feedback as? LiveFeedbackEngine)?.speaksArrival = plan == nil
@@ -601,6 +731,7 @@ final class CameraLaunchModel {
         // The tracking error is a developer's reason. Say what to do instead, out
         // loud, because guidance ends without a sound.
         if pipeline.trackingError != nil {
+            currentTarget = nil
             canMoveOn = false
             await announce(Self.cannotFollow)
             return
@@ -696,6 +827,7 @@ final class CameraLaunchModel {
                 return
             }
             planIndex = index
+            currentTarget = nil
             let step = plan.steps[index]
             DebugTrace.log("plan.step", ["step": index, "key": step.name])
             // The read-back just named the first key, so guidance starts at once.
@@ -757,13 +889,20 @@ final class CameraLaunchModel {
     /// 250 ms, before the microphone opens.
     nonisolated static let echoOfNext: Duration = .milliseconds(700)
 
-    nonisolated static let cannotListen = "Can't listen. Tap Move on, below the middle of the screen."
+    nonisolated static let cannotListen = "Can't listen. Tap Move on at the bottom of the screen."
 
     /// Listens until "next" is heard. False if this work was cancelled instead.
     /// Failing to listen doesn't end the plan, because the Next button still works.
     private func waitForNext() async -> Bool {
+        let id = requestID
+        waitingForNext = true
         listening = true
-        defer { listening = false }
+        defer {
+            if requestID == id {
+                listening = false
+                waitingForNext = false
+            }
+        }
         var toldTheUser = false
         while !Task.isCancelled {
             DebugTrace.log("next.listen")
@@ -800,6 +939,11 @@ final class CameraLaunchModel {
     private func announce(_ text: String, showing shown: String? = nil) async {
         guard !Task.isCancelled else { return }
         speaking = true
+        if let repeatTask {
+            speaker.stop()
+            await repeatTask.value
+        }
+        guard !Task.isCancelled else { return }
         status = shown ?? text
         await speaker.speak(text)
         if !Task.isCancelled { speaking = false }

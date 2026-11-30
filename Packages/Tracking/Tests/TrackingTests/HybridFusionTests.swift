@@ -87,6 +87,19 @@ func predictionSurvivesAnOldVerification() throws {
     #expect(last?.hybridDiagnostics?.visualVerificationAge ?? 0 > 2.5, "and says how stale it is")
 }
 
+@Test("A short world-only bridge expires until a visual match verifies it again")
+func boundedWorldPrediction() throws {
+    var thresholds = HybridAlignment.Thresholds()
+    thresholds.maximumPredictionAge = 0.5
+    var driver = HybridDriver(alignment: HybridAlignment(thresholds: thresholds))
+    try driver.calibrate()
+    #expect(try driver.stepLost(by: .zero).hybridDiagnostics?.source == .world)
+    for _ in 0..<4 { _ = try driver.stepLost(by: .zero) }
+    #expect(try driver.stepLost(by: .zero).quad == nil)
+    #expect(try driver.step().hybridDiagnostics?.source == .fused)
+    #expect(try driver.stepLost(by: .zero).hybridDiagnostics?.source == .world)
+}
+
 @Test("a panel that cannot be projected is reported lost, never as old corners")
 func unprojectablePanelIsLost() throws {
     var driver = HybridDriver()

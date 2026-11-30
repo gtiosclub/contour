@@ -52,6 +52,10 @@ final class PlanSpeaker: NSObject, PlanSpeaking, AVSpeechSynthesizerDelegate {
         // microphone's setup too, so listening for next after this changes nothing.
         try? AppAudioSession.activate()
         let next = BestVoice.utterance(text)
+        // Voice Speed applies on top of the chosen voice's default rate.
+        let savedSpeed = UserDefaults.standard.string(forKey: FeedbackPreferenceKeys.voiceSpeed)
+        let speed = savedSpeed.flatMap(GuidanceVoiceSpeed.init(rawValue:)) ?? .normal
+        next.rate = AVSpeechUtteranceDefaultSpeechRate * speed.multiplier
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 finished = continuation

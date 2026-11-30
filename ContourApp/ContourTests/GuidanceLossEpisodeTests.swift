@@ -17,20 +17,52 @@ struct GuidanceLossEpisodeTests {
         #expect(episode.update(isUsable: false, at: start.advanced(by: .seconds(1.2))) == .ridingOut)
     }
 
-    @Test("Sustained loss goes quiet at 300 ms, announces once at 400 ms, and reset discards the old episode")
+    @Test("Sustained loss goes quiet once at 300 ms, announces once at 400 ms, and reset discards the old episode")
     func sustainedLossAndReset() {
         var episode = GuidanceLossEpisode()
         let start = ContinuousClock.now
         #expect(episode.update(isUsable: false, at: start) == .ridingOut)
         #expect(episode.update(isUsable: false, at: start.advanced(by: .milliseconds(299))) == .ridingOut)
         #expect(episode.update(isUsable: false, at: start.advanced(by: .milliseconds(300))) == .quiet)
-        #expect(episode.update(isUsable: false, at: start.advanced(by: .milliseconds(399))) == .quiet)
+        #expect(episode.update(isUsable: false, at: start.advanced(by: .milliseconds(399))) == .holdingLoss)
         #expect(episode.update(isUsable: false, at: start.advanced(by: .milliseconds(400))) == .announceLoss)
         #expect(episode.update(isUsable: false, at: start.advanced(by: .seconds(1))) == .holdingLoss)
-        #expect(episode.update(isUsable: true, at: start.advanced(by: .seconds(1.1))) == .resume)
-        #expect(episode.update(isUsable: false, at: start.advanced(by: .seconds(1.2))) == .ridingOut)
+        #expect(episode.update(isUsable: true, at: start.advanced(by: .seconds(1.1))) == .holdingLoss)
+        #expect(episode.update(isUsable: true, at: start.advanced(by: .seconds(1.25))) == .resume)
+        #expect(episode.update(isUsable: false, at: start.advanced(by: .seconds(1.3))) == .ridingOut)
         episode.reset()
         #expect(episode.update(isUsable: false, at: start.advanced(by: .seconds(2))) == .ridingOut)
+    }
+
+    @Test("After the ride-out, a loss resumes only after 150 ms of steady sightings, without announcing")
+    func quietLossNeedsStableRecovery() {
+        var episode = GuidanceLossEpisode()
+        let start = ContinuousClock.now
+        func at(_ ms: Int) -> ContinuousClock.Instant { start.advanced(by: .milliseconds(ms)) }
+        #expect(episode.update(isUsable: false, at: at(0)) == .ridingOut)
+        #expect(episode.update(isUsable: false, at: at(300)) == .quiet)
+        #expect(episode.update(isUsable: false, at: at(350)) == .holdingLoss)
+        #expect(episode.update(isUsable: true, at: at(360)) == .holdingLoss)
+        #expect(episode.update(isUsable: true, at: at(509)) == .holdingLoss)
+        #expect(episode.update(isUsable: true, at: at(510)) == .resume)
+    }
+
+    @Test("Once quiet, isolated sightings keep one episode open through the announcement until the panel is steady")
+    func intermittentRecovery() {
+        var episode = GuidanceLossEpisode()
+        let start = ContinuousClock.now
+        func at(_ ms: Int) -> ContinuousClock.Instant { start.advanced(by: .milliseconds(ms)) }
+        #expect(episode.update(isUsable: false, at: at(0)) == .ridingOut)
+        #expect(episode.update(isUsable: false, at: at(300)) == .quiet)
+        #expect(episode.update(isUsable: true, at: at(350)) == .holdingLoss)
+        #expect(episode.update(isUsable: false, at: at(399)) == .holdingLoss)
+        #expect(episode.update(isUsable: false, at: at(400)) == .announceLoss)
+        #expect(episode.update(isUsable: true, at: at(450)) == .holdingLoss)
+        #expect(episode.update(isUsable: false, at: at(500)) == .holdingLoss)
+        #expect(episode.update(isUsable: true, at: at(550)) == .holdingLoss)
+        #expect(episode.update(isUsable: true, at: at(850)) == .holdingLoss)
+        #expect(episode.update(isUsable: true, at: at(1000)) == .resume)
+        #expect(episode.update(isUsable: false, at: at(1050)) == .ridingOut)
     }
 
     @Test("A hand moving over the panel, losing it for under 300 ms at a time, is never quiet or announced")

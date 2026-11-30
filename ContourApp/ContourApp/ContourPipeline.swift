@@ -358,9 +358,9 @@ final class ContourPipeline {
     ///
     /// An outcome is presented once, not on every frame it stays true. Losing
     /// the panel for under 0.3 s changes nothing; longer quiets feedback and is
-    /// announced at 0.4 s, then guidance picks up again when it's back. Arriving
-    /// ends the session, and so does a panel the tracker can't follow at all,
-    /// which leaves `trackingError` set.
+    /// announced at 0.4 s, then guidance resumes after 150 ms of usable frames.
+    /// Arriving ends the session, and so does a panel the tracker can't follow
+    /// at all, which leaves `trackingError` set.
     /// Any ending but arrival stops the vibration.
     func guide(to target: SurfaceMap.Button) async {
         guidanceArrived = false
@@ -431,11 +431,6 @@ final class ContourPipeline {
         for await frame in source.frames() {
             if Task.isCancelled || generation != session { break }
             let sample = guidanceSamples?.get()
-            if let sample, sample.frame.timestamp >= frame.timestamp {
-                guidanceTargetFrame = GuidanceTargetFrame(sample: sample, target: target, sessionID: session)
-            } else {
-                guidanceTargetFrame = nil
-            }
             if let live = source as? any GuidanceTrackingSession {
                 let failure = await live.registrationError()
                 let status = await live.hybridStatus()
@@ -466,25 +461,43 @@ final class ContourPipeline {
             let decision = loss.update(isUsable: state.outcome != .lostTracking, at: now)
             trace.frame(frame, sample: sample?.frame.timestamp == frame.timestamp ? sample : nil, state: state,
                         decision: decision, status: hybridStatus, at: now)
-            // A hand passing over the panel loses it for a few frames. Treat them
-            // as frames that never came, as when the phone is busy: what's playing
-            // and the status line stay as they were. The hold above has still
-            // started over, as for any lost frame.
-            guard decision != .ridingOut else { continue }
-            let gap = Self.gap(in: frame)
-            if gap != guidanceGap {
-                guidanceGap = gap
-                trace.gap(gap)
-            }
-
             switch decision {
+            case .ridingOut:
+                // A hand passing over the panel loses it for a few frames. Treat
+                // them as frames that never came, as when the phone is busy:
+                // what's playing and the status line stay as they were. The hold
+                // above has still started over, as for any lost frame.
+                continue
             case .quiet:
-                await feedback.present(GuidanceState(timestamp: frame.timestamp, vector: nil))
+                // Tones and haptics stop; a voice cue already playing finishes and
+                // the status line stays. The preview may keep the last outline on
+                // its original image for its freshness window.
+                arrivalHold.reset()
+                if let liveFeedback = feedback as? LiveFeedbackEngine {
+                    liveFeedback.quietForTrackingGap()
+                } else {
+                    await feedback.present(GuidanceState(timestamp: frame.timestamp, vector: nil))
+                }
                 continue
-            case .ridingOut, .holdingLoss:
+            case .holdingLoss:
+                // Still lost, or not yet steadily back. Recovery frames don't
+                // count toward the dwell.
+                arrivalHold.reset()
                 continue
-            case .announceLoss, .resume:
-                break
+            case .announceLoss:
+                guidanceGap = Self.panelLost
+                trace.gap(Self.panelLost)
+            case .resume:
+                let gap = Self.gap(in: frame)
+                if gap != guidanceGap {
+                    guidanceGap = gap
+                    trace.gap(gap)
+                }
+            }
+            if frame.trackingQuality != .lost, let sample, sample.frame.timestamp >= frame.timestamp {
+                guidanceTargetFrame = GuidanceTargetFrame(sample: sample, target: target, sessionID: session)
+            } else {
+                guidanceTargetFrame = nil
             }
 
             if let outcome = state.outcome, outcome == announced { continue }

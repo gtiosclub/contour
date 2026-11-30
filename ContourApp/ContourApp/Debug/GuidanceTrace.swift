@@ -279,6 +279,7 @@ extension CameraLaunchModel {
     /// What was going on when the user did something, like Stop.
     var traceActivity: String {
         if scanning { return "scanning" }
+        if isPaused { return "paused" }
         if listening { return plan == nil ? "listening" : "listeningForNext" }
         if guiding, let plan { return "guiding step \(planIndex + 1) of \(plan.steps.count)" }
         if guiding { return "guiding" }

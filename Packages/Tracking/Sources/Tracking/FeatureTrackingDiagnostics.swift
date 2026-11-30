@@ -14,6 +14,8 @@ public struct FeatureTrackingDiagnostics: Hashable, Sendable {
     public let inlierPoints: [ImagePoint]
     public let saturatedFraction: Double
     public let excludedHighlightFraction: Double
+    /// Original panel coordinates, in the same order as the current image inliers.
+    public let referenceInlierPoints: [PanelPoint]
 
     public init(
         referenceFeatures: Int,
@@ -26,7 +28,8 @@ public struct FeatureTrackingDiagnostics: Hashable, Sendable {
         message: String,
         inlierPoints: [ImagePoint],
         saturatedFraction: Double,
-        excludedHighlightFraction: Double
+        excludedHighlightFraction: Double,
+        referenceInlierPoints: [PanelPoint] = []
     ) {
         self.referenceFeatures = referenceFeatures
         self.frameFeatures = frameFeatures
@@ -39,5 +42,6 @@ public struct FeatureTrackingDiagnostics: Hashable, Sendable {
         self.inlierPoints = inlierPoints
         self.saturatedFraction = saturatedFraction
         self.excludedHighlightFraction = excludedHighlightFraction
+        self.referenceInlierPoints = referenceInlierPoints
     }
 }
