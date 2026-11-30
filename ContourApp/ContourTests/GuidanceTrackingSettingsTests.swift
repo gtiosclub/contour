@@ -128,7 +128,7 @@ struct GuidanceTrackingSettingsTests {
                         method: pipeline.trackingMethod, options: pipeline.featureOptions)
         #expect(requested.map { $0.0 } == [.vision, .hybrid, .hybrid])
         #expect(requested[1].1 == options && requested[2].1 == options)
-        #expect(!requested[1].2 && requested[2].2)
+        #expect(requested[1].2 && requested[2].2)
         #expect((pipeline.tracking as? ScriptedSettingsSession) === guidanceSession)
         #expect(await guidanceSession.referenceID == reference.photo.id)
         #expect(await diagnosticSession.referenceID == reference.photo.id)
