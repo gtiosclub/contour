@@ -491,6 +491,7 @@ final class CameraLaunchModel {
         guard !Task.isCancelled, pipeline.panelReference?.photo.id == referenceID else { return }
 
         if let fallback = plan.fallback {
+            if plan.steps.isEmpty { clearHeard() }
             planNote = "Plan from phone, OpenAI \(fallback.why)"
             await announce("OpenAI \(fallback.why), so using the phone.")
             await announce(plan.say)

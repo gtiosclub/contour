@@ -833,8 +833,8 @@ struct LiveCameraView: View {
             // One status line in every state, so VoiceOver focus stays on it when
             // listening starts and ends. While listening it reads "Listening...".
             if !minimal || showsVoiceListening {
-                Text(compact && !showsVoiceListening ? experience.error ?? experience.displayStatus
-                     : experience.displayStatus)
+                Text(showsVoiceListening ? "Listening..."
+                     : compact ? experience.error ?? experience.displayStatus : experience.displayStatus)
                     .font(showsVoiceListening ? Font.body.weight(.semibold) : Font.body)
                     .glassForeground()
                     .lineLimit(compact ? 2 : nil)

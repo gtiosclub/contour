@@ -17,7 +17,6 @@ The haptics logger records elapsed engine creation/start attempts in millisecond
 This measures startup cost; it does not change the haptic implementation.
 
 Simulator regressions cover the 300 ms ride-out, quiet feedback after it,
-brief recovery, one
-sustained-loss announcement, Stop/replacement, prediction, missing fingers, and
-arrival. Device haptic timing still needs a phone. Merge #104 (#91) before this
+brief recovery, one sustained-loss announcement, Stop/replacement, prediction,
+missing fingers, and arrival. Device haptic timing still needs a phone. Merge #104 (#91) before this
 PR as listed in the issue dependency.

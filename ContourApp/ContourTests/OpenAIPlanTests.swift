@@ -655,6 +655,7 @@ struct OpenAIVoiceFlowTests {
         #expect(r.speaker.spoken == ["Asking OpenAI.", "OpenAI \(words), so using the phone.", "I couldn't find that on this panel."])
         #expect(r.finger.streamCount == 0)
         #expect(r.model.plan == nil)
+        #expect(r.model.voiceTranscript.isEmpty)
     }
 
     @Test("Slow means timed out, on screen and out loud")
@@ -666,6 +667,7 @@ struct OpenAIVoiceFlowTests {
         await r.model.waitForWork()
         #expect(r.model.planNote == "Plan from phone, OpenAI timed out")
         #expect(r.speaker.spoken.contains("OpenAI timed out, so using the phone."))
+        #expect(r.model.voiceTranscript.isEmpty)
     }
 
     @Test("Stop while asking ends it: nothing more said, nothing guided")
