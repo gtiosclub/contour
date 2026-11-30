@@ -156,7 +156,7 @@ struct CookTimePlanTests {
     @Test("a missing digit is named once, even when it's needed twice")
     func missingDigitOnce() throws {
         let sentence = try missing("2 minutes", on: map(["Time Cook", "2", "Start"]))
-        #expect(sentence.contains("for 0 on this panel"))
+        #expect(sentence == "I can't find 0. Scan again.")
     }
 
     @Test("a missing Start: nothing to guide to, and it says which")
@@ -169,8 +169,8 @@ struct CookTimePlanTests {
 
     @Test("two keys that both read as a digit, or as Start, would be a guess")
     func duplicates() throws {
-        #expect(try missing("30 seconds", on: map(["Time Cook", "3", "3", "0", "Start"])).contains("for 3 on"))
-        #expect(try missing("30 seconds", on: map(["Time Cook", "3", "0", "Start", "START"])).contains("for Start on"))
+        #expect(try missing("30 seconds", on: map(["Time Cook", "3", "3", "0", "Start"])).contains("find 3."))
+        #expect(try missing("30 seconds", on: map(["Time Cook", "3", "0", "Start", "START"])).contains("find Start."))
     }
 
     @Test("only words exactly time and cook count as Time Cook", arguments: [
@@ -212,7 +212,8 @@ struct CookTimePlanTests {
 
     @Test("what it says up front is the time and the keys, so a misheard time can be stopped")
     func saysTheTime() throws {
-        #expect(try plan("90 seconds").say == "Cook for a minute and a half: Time Cook, 1, 3, 0, Start.")
+        #expect(try plan("90 seconds").say == "Minute and a half: Time Cook, 1, 3, 0, Start.")
+        #expect(try plan("2 minutes").say == "2 minutes: Time Cook, 2, 0, 0, Start.")
     }
 
     @Test("the keys every cook time needs, in the order they're pressed")
@@ -254,7 +255,7 @@ struct CookTimePlanTests {
 @Suite("Whole sentences in the one-button lookup")
 struct WholeSentenceLookupTests {
     // Known cost of hearing the whole sentence. Today's early stop matched these on
-    // the word "start". Now they get "No button matching", and the user says it again.
+    // the word "start". Now they get "I don't see", and the user says it again.
     @Test("extra words the lookup doesn't know are no longer ignored",
           arguments: ["start now", "start the microwave"])
     func extraWords(request: String) {

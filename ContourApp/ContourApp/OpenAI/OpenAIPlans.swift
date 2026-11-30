@@ -86,7 +86,7 @@ nonisolated extension CookTimePlan {
     }
 
     /// The panel has Time Cook, but the server's plan presses a number before it.
-    static let skipsTimeCook = "OpenAI's plan presses a number before Time Cook, so I won't run it."
+    static let skipsTimeCook = "That plan presses a number before Time Cook, so I won't run it."
 
     private static func trimmed(_ label: String?) -> String {
         label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

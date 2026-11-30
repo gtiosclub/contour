@@ -49,7 +49,7 @@ nonisolated struct CookTime: Equatable {
     static var known: [CookTime] { times.map(\.time) }
 
     private static let times: [(time: CookTime, phrases: [String])] = [
-        (CookTime(digits: "130", spoken: "a minute and a half"), [
+        (CookTime(digits: "130", spoken: "minute and a half"), [
             "a minutes and a half", "1 minutes and a half", "minutes and a half",
             "1 and a half minutes", "1 and 1 half minutes", "1 and 1/2 minutes", "1 1/2 minutes",
             "1.5 minutes", "1 point 5 minutes", "one.5 minutes",
@@ -141,7 +141,8 @@ nonisolated struct CookTimePlan: Equatable {
             }
             return .missing(noClearKey(for: missing))
         }
-        return .plan(CookTimePlan(steps: steps, say: "Cook for \(time.spoken): \(names.joined(separator: ", "))."))
+        let heading = time.spoken.prefix(1).uppercased() + time.spoken.dropFirst()
+        return .plan(CookTimePlan(steps: steps, say: "\(heading): \(names.joined(separator: ", "))."))
     }
 
     /// Every key the phone's cook times press, in the order they're pressed.
@@ -178,8 +179,7 @@ nonisolated struct CookTimePlan: Equatable {
     }
 
     static func noClearKey(for names: [String]) -> String {
-        "I can't find one clear key for \(names.formatted(.list(type: .and))) on this panel, "
-            + "so I won't guess. Try scanning again."
+        "I can't find \(names.formatted(.list(type: .and))). Scan again."
     }
 
     /// The one button whose label passes `test`. Two of them would be a guess.

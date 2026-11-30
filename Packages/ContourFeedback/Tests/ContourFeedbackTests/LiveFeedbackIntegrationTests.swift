@@ -54,6 +54,18 @@ struct LiveFeedbackIntegrationTests {
         engine.stop()
     }
 
+    @Test("Arrival can skip saying Target reached and still confirm it", arguments: [true, false])
+    func quietArrival(speaks: Bool) async {
+        let engine = LiveFeedbackEngine()
+        engine.setChannels(audio: false, voice: true, haptics: false)
+        engine.speaksArrival = speaks
+        await engine.present(.outcome(.arrived, at: Date()))
+        #expect(engine.didReachTarget)
+        // Whether the voice tried to start, even on a machine that can't play it.
+        #expect((engine.voice.isRunning || engine.voice.lastError != nil) == speaks)
+        engine.stop()
+    }
+
     @Test("Missing or invalid guidance resets arrival and direction; stop is repeatable")
     func reset() async {
         let engine = LiveFeedbackEngine()

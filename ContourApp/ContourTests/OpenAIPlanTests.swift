@@ -295,10 +295,12 @@ private final class FakeServer: PlanService, @unchecked Sendable {
 
 private final class Speaker: PlanSpeaking {
     var spoken: [String] = []
+    var earcons: [Earcon] = []
     func speak(_ text: String) async {
         spoken.append(text)
         try? await Task.sleep(for: .milliseconds(1))
     }
+    func play(_ earcon: Earcon) async { earcons.append(earcon) }
     func stop() {}
 }
 
@@ -409,7 +411,7 @@ struct OpenAIVoiceFlowTests {
         #expect(r.server.requests.isEmpty)
         #expect(r.model.planNote == "Plan from phone")
         #expect(r.finger.streamCount >= 3)
-        #expect(!r.speaker.spoken.contains("Asking OpenAI."))
+        #expect(!r.speaker.spoken.contains("One sec."))
     }
 
     @Test("Times the phone doesn't know don't reach the server either", arguments: [
@@ -424,7 +426,7 @@ struct OpenAIVoiceFlowTests {
         #expect(r.server.requests.isEmpty)
         #expect(r.finger.streamCount == 0)
         #expect(r.model.planNote == "Plan from phone")
-        #expect(r.speaker.spoken == ["I only know a minute and a half, 2 minutes or 30 seconds, so I won't guess that."])
+        #expect(r.speaker.spoken == ["I can do 30 seconds, a minute and a half, or 2 minutes."])
         #expect(r.model.voiceTranscript.isEmpty)
     }
 
@@ -471,7 +473,7 @@ struct OpenAIVoiceFlowTests {
         await r.model.waitForWork()
         #expect(r.server.requests.isEmpty)
         #expect(r.finger.streamCount == 0)
-        #expect(r.model.status == "No button matching “\(say)”. Try again or choose a button below.")
+        #expect(r.model.status == "I don't see \(say).")
     }
 
     // MARK: No plist
@@ -484,7 +486,7 @@ struct OpenAIVoiceFlowTests {
         await r.model.waitForWork()
         #expect(r.server.requests.isEmpty)
         #expect(r.model.planNote == nil)
-        #expect(r.model.status == "No button matching “heat up my coffee”. Try again or choose a button below.")
+        #expect(r.model.status == "I don't see heat up my coffee.")
         // Out loud too, since VoiceOver is off here.
         #expect(r.speaker.spoken == [r.model.status])
         #expect(r.model.displayStatus == r.model.status)
@@ -509,14 +511,14 @@ struct OpenAIVoiceFlowTests {
         await r.model.waitForWork()
         #expect(r.server.requests.map(\.request) == ["heat up my coffee"])
         #expect(r.speaker.spoken == [
-            "Asking OpenAI.",
+            "One sec.",
             "Press Beverage, then Start.",
-            "Step 1 of 2: Beverage", "Press Beverage. Say next to move on.",
-            "Step 2 of 2: Start", "Press Start. That's the last key.",
+            "Press it, then say next.",
+            "Now Start.", "Press Start. Done.",
         ])
         #expect(r.finger.streamCount == 2)
         #expect(r.model.planNote == "Plan from OpenAI")
-        #expect(r.model.displayStatus == "Plan from OpenAI. Press Start. That's the last key.")
+        #expect(r.model.displayStatus == "Plan from OpenAI. Press Start. Done.")
     }
 
     @Test("Shows that it's asking while it waits")
@@ -525,10 +527,25 @@ struct OpenAIVoiceFlowTests {
         server.delay = .seconds(60)
         let r = await rig(say: "heat up my coffee", server: server)
         r.model.sayAButton()
-        await until { r.server.requests.count == 1 && r.model.status == "Asking OpenAI." && r.speaker.spoken == ["Asking OpenAI."] }
+        await until { r.server.requests.count == 1 && r.model.status == "One sec." && r.speaker.spoken == ["One sec."] }
         #expect(r.model.busy)
         r.model.stop()
         await r.model.waitForWork()
+    }
+
+    @Test("A soft tick while OpenAI works, and none once it's stopped")
+    func ticksWhileAsking() async {
+        let server = FakeServer()
+        server.delay = .seconds(60)
+        let r = await rig(say: "heat up my coffee", server: server)
+        let ticks = { r.speaker.earcons.filter { $0 == .thinking }.count }
+        r.model.sayAButton()
+        await until { ticks() == 1 }
+        #expect(r.speaker.spoken == ["One sec."])
+        r.model.stop()
+        await r.model.waitForWork()
+        try? await Task.sleep(for: .milliseconds(1600))
+        #expect(ticks() == 1)
     }
 
     @Test("Says what's really next, whatever the model wrote")
@@ -571,7 +588,7 @@ struct OpenAIVoiceFlowTests {
         #expect(r.model.planNote == "Plan from OpenAI")
         #expect(r.model.voiceTranscript.isEmpty)
         if !runs {
-            #expect(r.speaker.spoken.last == "OpenAI's plan has \(count) steps. That's too many to trust, so I won't run it.")
+            #expect(r.speaker.spoken.last == "That plan has too many steps, so I won't run it.")
             #expect(r.model.plan == nil)
         }
     }
@@ -584,7 +601,7 @@ struct OpenAIVoiceFlowTests {
         r.model.sayAButton()
         await r.model.waitForWork()
         #expect(r.speaker.spoken == [
-            "Asking OpenAI.", "I can't find one clear key for 1 on this panel, so I won't guess. Try scanning again.",
+            "One sec.", "I can't find 1. Scan again.",
         ])
         #expect(r.finger.streamCount == 0)
         #expect(r.model.plan == nil)
@@ -598,7 +615,7 @@ struct OpenAIVoiceFlowTests {
                           server: server)
         r.model.sayAButton()
         await r.model.waitForWork()
-        #expect(r.speaker.spoken == ["Asking OpenAI.", CookTimePlan.noClearKey(for: ["Time Cook"])])
+        #expect(r.speaker.spoken == ["One sec.", CookTimePlan.noClearKey(for: ["Time Cook"])])
         #expect(r.finger.streamCount == 0)
         #expect(r.model.plan == nil)
         #expect(r.model.voiceTranscript.isEmpty)
@@ -615,7 +632,7 @@ struct OpenAIVoiceFlowTests {
         #expect(r.finger.streamCount == 0)
         #expect(r.model.planNote == "Plan from OpenAI")
         #expect(r.model.status == server.say)
-        #expect(r.speaker.spoken == ["Asking OpenAI.", server.say])
+        #expect(r.speaker.spoken == ["One sec.", server.say])
         #expect(r.model.voiceTranscript.isEmpty)
     }
 
@@ -630,13 +647,13 @@ struct OpenAIVoiceFlowTests {
         r.model.sayAButton()
         await r.model.waitForWork()
         #expect(r.finger.streamCount == 0)
-        #expect(r.speaker.spoken == ["Asking OpenAI.", "OpenAI didn't find a plan for that."])
-        #expect(r.model.status == "OpenAI didn't find a plan for that.")
+        #expect(r.speaker.spoken == ["One sec.", "Sorry, I couldn't find that."])
+        #expect(r.model.status == "Sorry, I couldn't find that.")
     }
 
     // MARK: Failing where everyone can see
 
-    @Test("A failure shows why, says why, and goes to the phone's answer", arguments: [
+    @Test("A failure shows why, says only sorry, and goes to the phone's answer", arguments: [
         (PlanFallback.status(401), "said 401"),
         (PlanFallback.status(429), "said 429"),
         (PlanFallback.status(504), "said 504"),
@@ -652,13 +669,13 @@ struct OpenAIVoiceFlowTests {
         await r.model.waitForWork()
         #expect(r.model.planNote == "Plan from phone, OpenAI \(words)")
         #expect(r.model.displayStatus.hasPrefix("Plan from phone, OpenAI \(words). "))
-        #expect(r.speaker.spoken == ["Asking OpenAI.", "OpenAI \(words), so using the phone.", "I couldn't find that on this panel."])
+        #expect(r.speaker.spoken == ["One sec.", "Sorry, I couldn't find that."])
         #expect(r.finger.streamCount == 0)
         #expect(r.model.plan == nil)
         #expect(r.model.voiceTranscript.isEmpty)
     }
 
-    @Test("Slow means timed out, on screen and out loud")
+    @Test("Slow means timed out on screen, and only sorry out loud")
     func timesOut() async {
         let server = FakeServer()
         server.delay = .seconds(60)
@@ -666,7 +683,7 @@ struct OpenAIVoiceFlowTests {
         r.model.sayAButton()
         await r.model.waitForWork()
         #expect(r.model.planNote == "Plan from phone, OpenAI timed out")
-        #expect(r.speaker.spoken.contains("OpenAI timed out, so using the phone."))
+        #expect(r.speaker.spoken == ["One sec.", "Sorry, I couldn't find that."])
         #expect(r.model.voiceTranscript.isEmpty)
     }
 
@@ -676,10 +693,10 @@ struct OpenAIVoiceFlowTests {
         server.delay = .seconds(60)
         let r = await rig(say: "heat up my coffee", server: server)
         r.model.sayAButton()
-        await until { r.server.requests.count == 1 && r.speaker.spoken == ["Asking OpenAI."] }
+        await until { r.server.requests.count == 1 && r.speaker.spoken == ["One sec."] }
         r.model.stop()
         await r.model.waitForWork()
-        #expect(r.speaker.spoken == ["Asking OpenAI."])
+        #expect(r.speaker.spoken == ["One sec."])
         #expect(r.finger.streamCount == 0)
         #expect(r.model.planNote == nil)
         #expect(r.model.status.hasPrefix("Stopped"))
@@ -771,7 +788,7 @@ struct ServerStepsTests {
     func twoKeysReadTheSame(labels: [String], picked: [Int], name: String) {
         let map = panel(labels: labels)
         #expect(CookTimePlan.make(serverSteps: picked.map { map.buttons[$0] }, in: map) == .missing(
-            "I can't find one clear key for \(name) on this panel, so I won't guess. Try scanning again."))
+            "I can't find \(name). Scan again."))
     }
 
     @Test("No number before Time Cook: with Express Cook, a number pressed first can start cooking")

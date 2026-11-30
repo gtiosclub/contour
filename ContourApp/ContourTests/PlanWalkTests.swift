@@ -231,17 +231,17 @@ struct PlanWalkTests {
         model.sayAButton()
         await model.waitForWork()
         #expect(speaker.spoken == [
-            "Cook for a minute and a half: Time Cook, 1, 3, 0, Start.",
-            "Step 1 of 5: Time Cook", "Press Time Cook. Say next to move on.",
-            "Step 2 of 5: 1", "Press 1. Say next to move on.",
-            "Step 3 of 5: 3", "Press 3. Say next to move on.",
-            "Step 4 of 5: 0", "Press 0. Say next to move on.",
-            "Step 5 of 5: Start", "Press Start. That's the last key.",
+            "Minute and a half: Time Cook, 1, 3, 0, Start.",
+            "Press it, then say next.",
+            "Now 1.", "Press it.",
+            "Now 3.", "Press it.",
+            "Now 0.", "Press it.",
+            "Now Start.", "Press Start. Done.",
         ])
         #expect(finger.streamCount == 5)
         #expect(model.plan == nil)
         #expect(!model.busy && !model.listening && !model.guiding)
-        #expect(model.status == "Press Start. That's the last key.")
+        #expect(model.status == "Press Start. Done.")
     }
 
     @Test("The same button twice in a row is guided twice")
@@ -251,9 +251,8 @@ struct PlanWalkTests {
         model.sayAButton()
         await model.waitForWork()
         #expect(finger.streamCount == 5)
-        #expect(speaker.spoken.filter { $0 == "Press 0. Say next to move on." }.count == 2)
-        #expect(speaker.spoken.contains("Step 3 of 5: 0") && speaker.spoken.contains("Step 4 of 5: 0"))
-        #expect(model.status == "Press Start. That's the last key.")
+        #expect(speaker.spoken.filter { $0 == "Now 0." }.count == 2)
+        #expect(model.status == "Press Start. Done.")
     }
 
     @Test("The microphone opens only after the app has finished talking")
@@ -266,7 +265,7 @@ struct PlanWalkTests {
         #expect(mic.count == 4)
         for index in mic {
             #expect(speaker.log[index - 1] == "[finished]")
-            #expect(speaker.log[index - 2].hasSuffix("Say next to move on."))
+            #expect(speaker.log[index - 2].hasPrefix("Press it"))
         }
     }
 
@@ -294,7 +293,7 @@ struct PlanWalkTests {
         model.next()
         #expect(model.planProgress == "Step 2 of 5: 1")
         await until { model.guiding && model.planIndex == 1 }
-        #expect(speaker.spoken.contains("Step 2 of 5: 1"))
+        #expect(speaker.spoken.contains("Now 1."))
         #expect(model.displayStatus.hasPrefix("Step 2 of 5: 1. "))
         #expect(model.busy)
         model.stop()
@@ -325,7 +324,7 @@ struct PlanWalkTests {
         await until { model.listening && model.planIndex == 0 }
         model.next()
         await until { model.listening && model.planIndex == 1 }
-        #expect(speaker.spoken.contains("Press 1. Say next to move on."))
+        #expect(Array(speaker.spoken.suffix(2)) == ["Now 1.", "Press it."])
         model.stop()
         await model.waitForWork()
     }
@@ -339,7 +338,7 @@ struct PlanWalkTests {
         model.next(); model.next()
         await until { model.listening }
         #expect(model.planProgress == "Step 2 of 5: 1")
-        #expect(speaker.spoken.contains("Step 2 of 5: 1"))
+        #expect(speaker.spoken.contains("Now 1."))
         model.stop()
         await model.waitForWork()
     }
@@ -347,15 +346,16 @@ struct PlanWalkTests {
     @Test("Next while the plan is read back skips nothing")
     func nextDuringReadBack() async {
         let speaker = FakeSpeaker()
-        speaker.slow = "Cook for"
+        speaker.slow = "Minute and a half"
         let (model, _) = await scanned(tracking: NoFingertipEver(), speaker: speaker)
         model.sayAButton()
-        await until { model.status.hasPrefix("Cook for") }
+        await until { model.status.hasPrefix("Minute and a half") }
         #expect(!model.canMoveOn, "The Next button is off")
         model.next()
         await until { model.guiding }
         #expect(model.planProgress == "Step 1 of 5: Time Cook")
-        #expect(speaker.spoken.contains(model.planProgress ?? ""))
+        // The read-back named the first key, so its guidance starts straight after.
+        #expect(speaker.spoken == ["Minute and a half: Time Cook, 1, 3, 0, Start."])
         model.stop()
         await model.waitForWork()
     }
@@ -387,9 +387,9 @@ struct PlanWalkTests {
         nextWhenGuidanceEnds(model)
         model.sayAButton()
         await until { model.listening && model.planIndex == 1 }
-        #expect(!speaker.spoken.contains("Press Time Cook. Say next to move on."))
-        #expect(speaker.spoken.contains("Step 2 of 5: 1"))
-        #expect(speaker.spoken.contains("Press 1. Say next to move on."))
+        #expect(!speaker.spoken.contains("Press it, then say next."))
+        #expect(speaker.spoken.contains("Now 1."))
+        #expect(speaker.spoken.last == "Press it.")
         #expect(finger.streamCount == 2)
         model.stop()
         await model.waitForWork()
@@ -398,7 +398,7 @@ struct PlanWalkTests {
     @Test("Next while the key is being named cuts it off and guides the following key")
     func nextWhileNamingTheKey() async {
         let speaker = FakeSpeaker()
-        speaker.held = "Press Time Cook"
+        speaker.held = "Press it, then"
         let (model, finger) = await scanned(speaker: speaker, next: Self.hangs)
         model.sayAButton()
         await until { speaker.isHolding }
@@ -409,8 +409,7 @@ struct PlanWalkTests {
         #expect(!model.canMoveOn, "A second tap waits for the following key")
         #expect(speaker.stops > stops)
         await until { model.listening && model.planIndex == 1 }
-        #expect(speaker.spoken.contains("Step 2 of 5: 1"))
-        #expect(speaker.spoken.contains("Press 1. Say next to move on."))
+        #expect(Array(speaker.spoken.suffix(2)) == ["Now 1.", "Press it."])
         #expect(finger.streamCount == 2)
         #expect(model.canMoveOn)
         model.stop()
@@ -420,7 +419,7 @@ struct PlanWalkTests {
     @Test("While the following key is announced, Next is off and a tap skips nothing")
     func nextWhileAnnouncingTheStep() async {
         let speaker = FakeSpeaker()
-        speaker.held = "Step 2 of 5"
+        speaker.held = "Now 1"
         // "next" is heard once, after the first key.
         var answers = [true]
         let (model, finger) = await scanned(speaker: speaker, next: {
@@ -435,8 +434,8 @@ struct PlanWalkTests {
         speaker.finish()
         await until { model.listening && model.planIndex == 1 }
         #expect(model.canMoveOn)
-        #expect(speaker.spoken.contains("Press 1. Say next to move on."))
-        #expect(!speaker.spoken.contains("Step 3 of 5: 3"))
+        #expect(speaker.spoken.last == "Press it.")
+        #expect(!speaker.spoken.contains("Now 3."))
         #expect(finger.streamCount == 2)
         model.stop()
         await model.waitForWork()
@@ -449,14 +448,14 @@ struct PlanWalkTests {
         let (model, _) = await scanned(say: "30 seconds", speaker: speaker)
         model.sayAButton()
         await until { speaker.isHolding }
-        #expect(model.status == "Press Start. That's the last key.")
+        #expect(model.status == "Press Start. Done.")
         #expect(!model.canMoveOn, "The Next button is off")
         let stops = speaker.stops
         model.next()
         #expect(speaker.stops == stops && model.plan != nil)
         speaker.finish()
         await model.waitForWork()
-        #expect(model.status == "Press Start. That's the last key.")
+        #expect(model.status == "Press Start. Done.")
         #expect(!speaker.spoken.contains("That was the last key."))
         #expect(model.plan == nil && !model.canMoveOn)
     }
@@ -510,7 +509,7 @@ struct PlanWalkTests {
         // What the screen checks before VoiceOver reads a new status.
         #expect(!model.listening && !model.speaksOwnStatus && !model.status.hasPrefix("Reached "))
         await model.waitForWork()
-        #expect(speaker.spoken.last == "Stopped. Say a button name, choose a button, or scan again.")
+        #expect(speaker.spoken.last == "Stopped.")
         #expect(model.status == speaker.spoken.last && model.hasSelectionContent)
     }
 
@@ -526,7 +525,7 @@ struct PlanWalkTests {
         await model.waitForWork()
         #expect(!model.busy && model.plan == nil)
         #expect(finger.streamCount == streams)
-        #expect(model.status.contains("Panel ready"))
+        #expect(model.status == "Ready.")
     }
 
     @Test("A panel replaced behind the plan's back ends it")
@@ -580,7 +579,7 @@ struct PlanWalkTests {
         await model.waitForWork()
         #expect(finger.streamCount == 0)
         #expect(model.plan == nil && !model.busy)
-        #expect(model.status.contains("for 3 on this panel"))
+        #expect(model.status == "I can't find 3. Scan again.")
         #expect(speaker.spoken == [model.status])
     }
 
@@ -593,7 +592,7 @@ struct PlanWalkTests {
         #expect(finger.streamCount == 0)
         #expect(model.plan == nil && !model.busy)
         #expect(model.status == CookTimePlan.noClearKey(for: ["Time Cook"]))
-        #expect(model.status.hasSuffix("Try scanning again."))
+        #expect(model.status.hasSuffix("Scan again."))
         #expect(speaker.spoken == [model.status])
     }
 
@@ -618,21 +617,15 @@ struct PlanWalkTests {
         await model.waitForWork()
     }
 
-    @Test("Can't see the panel or the finger during a key: it keeps saying what to do, and the plan goes on",
+    @Test("Can't see the panel or the finger during a key: it keeps saying what's missing, and the plan goes on",
           arguments: [true, false])
     func remindsWhileQuiet(panelLost: Bool) async {
         let speaker = FakeSpeaker()
         let (model, _) = await scanned(tracking: panelLost ? PanelLostForever() : NoFingertipEver(),
                                        speaker: speaker, reminderDelay: .milliseconds(50))
         model.sayAButton()
-        let reminder = CameraLaunchModel.reminder(for: panelLost ? ContourPipeline.panelLost : "No fingertip seen.",
-                                                  inPlan: true)
-        #expect(reminder.hasPrefix(panelLost ? "Can't see the panel." : "Can't see your finger."))
-        // A finger taken away after pressing the key, before arrival fired, is how
-        // a plan gets stuck, so that reminder says how to move on.
-        #expect(reminder.contains(panelLost ? "tap Stop" : "tap Move on"))
-        // Where the screen draws it: Stop is the main circle at the bottom.
-        if panelLost { #expect(reminder.hasSuffix("tap Stop, at the bottom center of the screen.")) }
+        let reminder = CameraLaunchModel.reminder(for: panelLost ? ContourPipeline.panelLost : "No fingertip seen.")
+        #expect(reminder == (panelLost ? "Can't see the panel." : "Can't see your finger."))
         #expect(!NextWord.isIn(reminder))
         await until { speaker.spoken.filter { $0 == reminder }.count >= 2 }
         #expect(model.plan != nil && model.guiding && model.planIndex == 0 && model.canMoveOn)
@@ -672,13 +665,13 @@ struct PlanWalkTests {
         model.sayAButton()
         await until { model.guiding }
         frames.send(fingertip: nil)
-        let finger = CameraLaunchModel.reminder(for: "No fingertip seen.", inPlan: true)
+        let finger = CameraLaunchModel.reminder(for: "No fingertip seen.")
         await until { speaker.isHolding && speaker.spoken.last == finger }
         let stops = speaker.stops
         frames.sendLoss()
         await until { !speaker.isHolding }
         #expect(speaker.stops > stops)
-        let panel = CameraLaunchModel.reminder(for: ContourPipeline.panelLost, inPlan: true)
+        let panel = CameraLaunchModel.reminder(for: ContourPipeline.panelLost)
         await until { speaker.isHolding && speaker.spoken.last == panel }
         #expect(model.guiding && model.plan != nil && model.planIndex == 0)
         model.stop()
@@ -697,7 +690,7 @@ struct PlanWalkTests {
         model.next()
         #expect(speaker.stops > stops)
         await until { model.guiding && model.planIndex == 1 }
-        #expect(speaker.spoken.contains("Step 2 of 5: 1"))
+        #expect(speaker.spoken.contains("Now 1."))
         model.stop()
         await model.waitForWork()
     }
@@ -716,8 +709,7 @@ struct PlanWalkTests {
         #expect(speaker.stops == stops && model.plan != nil)
         speaker.finish()
         await model.waitForWork()
-        #expect(speaker.spoken == ["Cook for a minute and a half: Time Cook, 1, 3, 0, Start.",
-                                   "Step 1 of 5: Time Cook", CameraLaunchModel.cannotFollow])
+        #expect(speaker.spoken == ["Minute and a half: Time Cook, 1, 3, 0, Start.", CameraLaunchModel.cannotFollow])
         #expect(model.plan == nil && !model.busy && !model.canMoveOn && !model.guiding)
         #expect(model.status == CameraLaunchModel.cannotFollow && model.error == nil)
 
@@ -726,7 +718,7 @@ struct PlanWalkTests {
         model.choose(try #require(model.map?.button(labelled: "Start/Pause")))
         await model.waitForWork()
         #expect(model.status == CameraLaunchModel.cannotFollow && model.error == nil)
-        #expect(speaker.spoken.count == 4 && speaker.spoken.last == CameraLaunchModel.cannotFollow)
+        #expect(speaker.spoken.count == 3 && speaker.spoken.last == CameraLaunchModel.cannotFollow)
         #expect(!model.busy && !model.guiding)
     }
 
@@ -736,7 +728,7 @@ struct PlanWalkTests {
         let (model, _) = await scanned(tracking: BusyLostSession(), speaker: speaker,
                                        reminderDelay: .milliseconds(50))
         model.sayAButton()
-        let reminder = CameraLaunchModel.reminder(for: ContourPipeline.panelLost, inPlan: true)
+        let reminder = CameraLaunchModel.reminder(for: ContourPipeline.panelLost)
         await until { speaker.spoken.contains(reminder) }
         model.stop()
         let said = speaker.spoken.count
@@ -769,7 +761,7 @@ struct PlanWalkTests {
         let (model, _) = await scanned(tracking: LaunchEmptyFrames(), speaker: speaker, next: Self.hangs)
         model.sayAButton()
         await until { model.listening }
-        #expect(speaker.spoken.contains("Guidance ended before Time Cook. Say next to move on."))
+        #expect(speaker.spoken.contains("Lost Time Cook. Say next to move on."))
         #expect(!speaker.spoken.contains { $0.hasPrefix("Press") })
         model.stop()
         await model.waitForWork()
@@ -838,7 +830,7 @@ private struct LaunchEmptyFrames: TrackingSource {
 }
 
 /// Taps Next the moment guidance to a key ends, before anything is said about it.
-/// On a phone that moment lasts while "Target reached" finishes. With these fakes
+/// On a phone that moment lasts while the arrival chime finishes. With these fakes
 /// it takes no time, so this catches the status as it changes away from "Guiding
 /// to", which happens just after `guiding` goes false.
 @MainActor

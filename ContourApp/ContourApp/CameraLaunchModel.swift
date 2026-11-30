@@ -39,7 +39,7 @@ final class CameraLaunchModel {
     private let voiceOverRunning: @MainActor () -> Bool
     private let warmingUp: @MainActor () -> Bool
     /// How long guidance can go without a direction to give before the user is
-    /// told what to do, and how long between each reminder after that.
+    /// told what's missing. Each reminder after that waits half as long again.
     private let reminderDelay: Duration
     private var knownReferenceID: UUID?
     private var active = false
@@ -139,15 +139,13 @@ final class CameraLaunchModel {
     /// has to hold for those too. While the text model is still loading, a scan
     /// gets no digit keys wherever the phone is, so then it says to wait.
     nonisolated static func readyStatus(for map: SurfaceMap, warmingUp: Bool = false) -> String {
-        guard !CookTimePlan.canGuideACookTime(on: map) else {
-            return "Panel ready. Cook times ready. Say a button name or choose one below."
-        }
-        let missing = CookTimePlan.missingKeys(in: map)
-        let ready = "Panel ready. Say a button name or choose one below. "
-        if warmingUp { return ready + "Cook times are still getting ready. Scan again in a moment." }
-        return ready + "Cook times not ready, missing \(spoken(missing)). "
-            + "If this panel has them, hold the phone about a foot away and scan again."
+        guard !CookTimePlan.canGuideACookTime(on: map) else { return readyLine }
+        if warmingUp { return "Almost ready. Scan again in a moment." }
+        return "Missing \(spoken(CookTimePlan.missingKeys(in: map))). Scan again."
     }
+
+    /// A scan that can guide a cook time. The chime after it says the same.
+    nonisolated static let readyLine = "Ready."
 
     /// `keys` as a list to say, with "the number keys" for all of the digits.
     nonisolated private static func spoken(_ keys: [String]) -> String {
@@ -208,9 +206,7 @@ final class CameraLaunchModel {
     /// last line. A call or Siri taking the audio stops quietly.
     func stop(aloud: Bool = false) {
         let cleanup = stopWork()
-        // A scan clears the panel while it looks, so stopping one can leave none.
-        status = hasSelectionContent ? "Stopped. Say a button name, choose a button, or scan again."
-            : "Stopped. Scan the panel again."
+        status = "Stopped."
         guard aloud else { return }
         let line = status
         let id = requestID
@@ -232,9 +228,9 @@ final class CameraLaunchModel {
         replaceWork {
             self.scanning = true
             defer { self.scanning = false }
-            self.status = "Scanning panel. Hold the phone steady."
+            self.status = "Scanning. Hold still."
             // Said out loud while the photos are taken, not before them.
-            async let cue: Void = self.sayUnlessVoiceOver("Scanning panel. Hold the phone steady.")
+            async let cue: Void = self.sayUnlessVoiceOver("Scanning. Hold still.")
             let line: String
             do {
                 line = try await self.scanForBest()
@@ -344,6 +340,7 @@ final class CameraLaunchModel {
     /// The last thing a piece of work says. The buttons work while it's said, and
     /// whatever the user does next cuts it off. VoiceOver reads the status line out
     /// itself, so this only speaks when VoiceOver is off: either way it's heard once.
+    /// "Ready." is followed by a chime either way, which a tap cuts off too.
     private func finish(_ line: String) async {
         busy = false
         scanning = false
@@ -352,6 +349,7 @@ final class CameraLaunchModel {
         } else {
             await announce(line)
         }
+        if line == Self.readyLine, !Task.isCancelled { await speaker.play(.ready) }
     }
 
     /// Says `text` when VoiceOver is off, where nothing else would. It doesn't
@@ -410,7 +408,7 @@ final class CameraLaunchModel {
                 self.voiceLevel = 0
                 // Like a scan's last line, a tap cuts it off.
                 self.busy = false
-                await self.announce("Voice isn't available. Choose a button below.")
+                await self.announce("Voice isn't working. Use the buttons.")
                 if !Task.isCancelled { self.error = error.localizedDescription }
                 return
             }
@@ -423,7 +421,7 @@ final class CameraLaunchModel {
             }
             guard !heard.text.isEmpty else {
                 self.voiceTranscript = ""
-                await self.finish("Didn't hear anything. Try speaking again or choose a button below.")
+                await self.finish("Didn't catch that.")
                 return
             }
             if self.voiceTranscript.isEmpty { self.voiceTranscript = heard.text }
@@ -448,7 +446,7 @@ final class CameraLaunchModel {
             }
             guard let button = heard.button else {
                 self.voiceTranscript = ""
-                await self.finish("No button matching “\(heard.text)”. Try again or choose a button below.")
+                await self.finish("I don't see \(heard.text).")
                 return
             }
             self.notePhonePlan()
@@ -482,20 +480,30 @@ final class CameraLaunchModel {
         guard !CookTime.mentionsATime(request) else {
             clearHeard()
             notePhonePlan()
-            await announce("I only know a minute and a half, 2 minutes or 30 seconds, so I won't guess that.")
+            await announce("I can do 30 seconds, a minute and a half, or 2 minutes.")
             return
         }
         async let answer = openAI.planner.plan(request, in: map)
-        await announce("Asking OpenAI.")
-        let plan = await answer
+        await announce("One sec.")
+        let plan: TaskPlan
+        do {
+            // Leaving this block cancels the ticks and waits for them, so one can
+            // never play over what's said next.
+            async let _ = tickWhileWaiting()
+            plan = await answer
+        }
         guard !Task.isCancelled, pipeline.panelReference?.photo.id == referenceID else { return }
 
         if let fallback = plan.fallback {
-            if plan.steps.isEmpty { clearHeard() }
+            // Why OpenAI failed is on screen, not said.
             planNote = "Plan from phone, OpenAI \(fallback.why)"
-            await announce("OpenAI \(fallback.why), so using the phone.")
+            guard let button = plan.steps.first else {
+                clearHeard()
+                await announce(Self.notFound)
+                return
+            }
             await announce(plan.say)
-            if let button = plan.steps.first { await guide(button, referenceID: referenceID) }
+            await guide(button, referenceID: referenceID)
             return
         }
         planNote = "Plan from OpenAI"
@@ -503,12 +511,12 @@ final class CameraLaunchModel {
             // Nothing to guide, so a sentence like "Press 1, 0, 0" would leave a finger
             // looking on its own. Only a reason that names no key is said.
             clearHeard()
-            await announce(OpenAIPlans.soundsLikeKeys(plan.say, in: map) ? "OpenAI didn't find a plan for that." : plan.say)
+            await announce(OpenAIPlans.soundsLikeKeys(plan.say, in: map) ? Self.notFound : plan.say)
             return
         }
         guard plan.steps.count <= OpenAIPlans.maxSteps else {
             clearHeard()
-            await announce("OpenAI's plan has \(plan.steps.count) steps. That's too many to trust, so I won't run it.")
+            await announce("That plan has too many steps, so I won't run it.")
             return
         }
         switch CookTimePlan.make(serverSteps: plan.steps, in: map) {
@@ -517,6 +525,18 @@ final class CameraLaunchModel {
             await announce(sentence)
         case .plan(let plan):
             await start(plan, referenceID: referenceID)
+        }
+    }
+
+    /// Nothing on this panel for the request, from OpenAI or the phone.
+    nonisolated static let notFound = "Sorry, I couldn't find that."
+
+    /// A soft tick every 1.5 s, so a long wait for OpenAI doesn't sound like nothing.
+    private func tickWhileWaiting() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            await speaker.play(.thinking)
         }
     }
 
@@ -533,6 +553,8 @@ final class CameraLaunchModel {
     private func guide(_ button: SurfaceMap.Button, referenceID: UUID?) async {
         guard pipeline.panelReference?.photo.id == referenceID, !Task.isCancelled else { return }
         guiding = true
+        // A plan says what to do on arrival itself, so its keys only get the chime.
+        (pipeline.feedback as? LiveFeedbackEngine)?.speaksArrival = plan == nil
         status = "Guiding to \(button.label ?? "selected button"). Keep the panel in view and move your finger toward the target."
         // A child task, so Stop and Next cancel the reminders as they cancel this
         // work, not once guidance has finished unwinding.
@@ -555,11 +577,11 @@ final class CameraLaunchModel {
     }
 
     /// Guidance goes quiet while it can't see the panel or the finger, and would
-    /// stay quiet until Stop. After `reminderDelay` of that, says what to do, and
-    /// again each time it goes on. Runs only while guiding, so it never talks over
-    /// the plan's own sentences.
+    /// stay quiet until Stop. After `reminderDelay` of that, says what's missing,
+    /// and again every half as long again while it goes on: 4 s, then every 6 s.
+    /// Runs only while guiding, so it never talks over the plan's own sentences.
     private func remindWhileQuiet() async {
-        var quiet: (gap: String, since: ContinuousClock.Instant)?
+        var quiet: (gap: String, since: ContinuousClock.Instant, wait: Duration)?
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
             guard let gap = pipeline.guidanceGap, !Task.isCancelled else {
@@ -569,23 +591,17 @@ final class CameraLaunchModel {
             // Something else missing starts the wait over, so its reminder can't
             // land on feedback's own word about it, like the loss said at 0.4 s.
             guard let current = quiet, current.gap == gap else {
-                quiet = (gap, .now)
+                quiet = (gap, .now, reminderDelay)
                 continue
             }
-            guard current.since.duration(to: .now) >= reminderDelay else { continue }
-            await say(Self.reminder(for: gap, inPlan: plan != nil), whileStill: gap)
-            quiet = (gap, .now)
+            guard current.since.duration(to: .now) >= current.wait else { continue }
+            await say(Self.reminder(for: gap), whileStill: gap)
+            quiet = (gap, .now, reminderDelay * 3 / 2)
         }
     }
 
-    /// In a plan, a finger taken away after pressing the key, before arrival
-    /// fired, ends up here, so say how to move on.
-    nonisolated static func reminder(for gap: String, inPlan: Bool) -> String {
-        if gap == ContourPipeline.panelLost {
-            return "Can't see the panel. Point the phone at it, or tap Stop, at the bottom center of the screen."
-        }
-        return inPlan ? "Can't see your finger. Hold it near the panel, or tap Move on if you've pressed the key."
-            : "Can't see your finger. Hold it near the panel."
+    nonisolated static func reminder(for gap: String) -> String {
+        gap == ContourPipeline.panelLost ? "Can't see the panel." : "Can't see your finger."
     }
 
     /// Stops talking as soon as `gap` is over: guidance has a direction again, or
@@ -637,7 +653,9 @@ final class CameraLaunchModel {
             }
             planIndex = index
             let step = plan.steps[index]
-            await announce(plan.progress(at: index))
+            // The read-back just named the first key, so guidance starts at once.
+            // The screen keeps the step number.
+            if index > 0 { await announce("Now \(step.name).", showing: plan.progress(at: index)) }
             if !Task.isCancelled { canMoveOn = true }
             await guide(step.button, referenceID: referenceID)
             guard !Task.isCancelled else { return }
@@ -652,29 +670,32 @@ final class CameraLaunchModel {
                 return
             }
             let reached = pipeline.guidanceArrived
-            let lead = reached ? "Press \(step.name)" : "Guidance ended before \(step.name)"
             // After the last key there's nowhere to move on to, and a tap mustn't
             // cut off the instruction to press it.
             if index == plan.steps.count - 1 { canMoveOn = false }
             await quietFeedback()
             guard index < plan.steps.count - 1 else {
-                await announce("\(lead). That's the last key.")
+                await announce(reached ? "Press \(step.name). Done." : "Lost \(step.name). That was the last key.")
                 if !Task.isCancelled { self.plan = nil }
                 return
             }
-            // The screen leaves out the word: VoiceOver can read this text aloud
-            // while the microphone is open. Out loud the word isn't last, so the
-            // end of the sentence, or its echo, is less likely to count as a "next".
-            await announce("\(lead). Say next to move on.", showing: "\(lead). Listening to move on.")
+            // Only the first key says how to move on. Once the user knows, "Press
+            // it." is enough, and the microphone still listens for next.
+            let said = reached ? (index == 0 ? "Press it, then say next." : "Press it.")
+                : "Lost \(step.name). Say next to move on."
+            // The screen names the key and leaves out the word: VoiceOver can read
+            // this text aloud while the microphone is open.
+            let lead = reached ? "Press \(step.name)" : "Guidance ended before \(step.name)"
+            await announce(said, showing: "\(lead). Listening to move on.")
             guard await waitForNext() else { return }
         }
     }
 
-    /// Lets "Target reached" finish, then goes silent so the microphone only
-    /// hears the user. At most 3 s, in case the clip never reports finishing.
+    /// Lets the arrival chime finish, then goes silent so the microphone only
+    /// hears the user. At most 3 s, in case it never reports finishing.
     private func quietFeedback() async {
         guard let live = pipeline.feedback as? LiveFeedbackEngine else { return }
-        for _ in 0..<60 where live.voice.isSpeaking && !Task.isCancelled {
+        for _ in 0..<60 where (live.voice.isSpeaking || live.audio.isPlayingSuccess) && !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(50))
         }
         live.stop()

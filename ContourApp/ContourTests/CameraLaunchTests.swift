@@ -79,7 +79,7 @@ struct CameraLaunchTests {
         model.scan()
         await model.waitForWork()
 
-        #expect(model.status == "I can't see the panel. Point the phone at the control panel and scan again")
+        #expect(model.status == "Point at the panel and scan again")
         #expect(model.error == nil)
     }
 
@@ -137,7 +137,7 @@ struct CameraLaunchTests {
 
         #expect(
             model.status ==
-            "I can't find any buttons. Point the phone at the control panel"
+            "No buttons found. Point at the panel"
         )
         #expect(model.error == nil)
     }
@@ -151,8 +151,8 @@ struct CameraLaunchTests {
         model.scan()
         await model.waitForWork()
 
-        // What follows "Panel ready." depends on the panel's keys.
-        #expect(model.status.hasPrefix("Panel ready."))
+        // "Ready." or what's missing, depending on the panel's keys.
+        #expect(model.status == model.map.map { CameraLaunchModel.readyStatus(for: $0) })
         #expect(model.error == nil)
     }
 
@@ -186,7 +186,7 @@ struct CameraLaunchTests {
         await model.waitForWork()
         #expect(model.map != nil)
         #expect(!model.busy && !model.listening)
-        #expect(model.status.contains(text.isEmpty ? "Didn't hear" : "No button matching"))
+        #expect(model.status == (text.isEmpty ? "Didn't catch that." : "I don't see \(text)."))
     }
 
     @Test("Manual selection handles an ended stream without announcing arrival")
@@ -216,8 +216,8 @@ struct CameraLaunchTests {
         await model.waitForWork()
         #expect(model.error == "Microphone access denied")
         #expect(model.map != nil && !model.busy && !model.listening && model.ready)
-        #expect(speaker.lines == ["Voice isn't available. Choose a button below."])
-        #expect(model.status == "Voice isn't available. Choose a button below.")
+        #expect(speaker.lines == ["Voice isn't working. Use the buttons."])
+        #expect(model.status == "Voice isn't working. Use the buttons.")
         // Tapping a button still guides.
         model.choose(try #require(model.map?.button(labelled: "Start")))
         await model.waitForWork()
@@ -243,7 +243,7 @@ struct CameraLaunchTests {
         model.referenceChanged()
         await model.waitForWork()
         #expect(!model.listening && !model.guiding && !model.busy)
-        #expect(model.status.contains("Panel ready"))
+        #expect(model.status == model.map.map { CameraLaunchModel.readyStatus(for: $0) })
     }
 
     @Test("Voice progress appears during listening and late updates are ignored after Stop")
@@ -282,7 +282,7 @@ struct CameraLaunchTests {
         let request = "cook for a minute and a half"
         let speaker = RecordingSpeaker()
         // The plan's first sentence is held, so the plan is still running when checked.
-        speaker.held = "Cook for"
+        speaker.held = "Minute and a half"
         let model = CameraLaunchModel(camera: CameraService(), pipeline: pipeline(surface: ScanSequence([.success(everyKey)])),
                                       listenWithUpdates: { _, report in
             report(.transcript(request))
@@ -349,35 +349,30 @@ struct CameraLaunchTests {
 
     @Test("The ready message says whether a cook time can be guided, and what's missing")
     func readyStatus() {
-        let choose = "Say a button name or choose one below."
-        let advice = " If this panel has them, hold the phone about a foot away and scan again."
         func map(_ labels: String?...) -> SurfaceMap {
             SurfaceMap(buttons: labels.map { SurfaceMap.Button(label: $0, bounds: PanelRect(x: 0, y: 0, width: 0.1, height: 0.1), confidence: 1) },
                        confidence: 1)
         }
         let all = map("Time Cook", "1", "2", "3", "0", "Start/Pause")
-        #expect(CameraLaunchModel.readyStatus(for: all) == "Panel ready. Cook times ready. \(choose)")
-        #expect(CameraLaunchModel.readyStatus(for: map("Start", "5"))
-                == "Panel ready. \(choose) Cook times not ready, missing Time Cook and the number keys.\(advice)")
+        #expect(CameraLaunchModel.readyStatus(for: all) == "Ready.")
+        #expect(CameraLaunchModel.readyStatus(for: map("Start", "5")) == "Missing Time Cook and the number keys. Scan again.")
         // A minute and a half works without the 2, so a missing 2 isn't a reason to scan again.
-        #expect(CameraLaunchModel.readyStatus(for: map("Time Cook", "1", "3", "0", "Start")) == "Panel ready. Cook times ready. \(choose)")
+        #expect(CameraLaunchModel.readyStatus(for: map("Time Cook", "1", "3", "0", "Start")) == "Ready.")
         // 0:30 could still be guided without the 1, but the demo asks for a minute and a half.
-        #expect(CameraLaunchModel.readyStatus(for: map("Time Cook", "3", "0", "Start"))
-                == "Panel ready. \(choose) Cook times not ready, missing 1 and 2.\(advice)")
+        #expect(CameraLaunchModel.readyStatus(for: map("Time Cook", "3", "0", "Start")) == "Missing 1 and 2. Scan again.")
         // One stray digit used to hide that the cook times couldn't be guided.
         #expect(CameraLaunchModel.readyStatus(for: map("Time Cook", "1", "Start"))
-                == "Panel ready. \(choose) Cook times not ready, missing \(["3", "0", "2"].formatted(.list(type: .and))).\(advice)")
+                == "Missing \(["3", "0", "2"].formatted(.list(type: .and))). Scan again.")
         #expect(CameraLaunchModel.readyStatus(for: map("1", "2", "3", "0", "Start/Pause", "Express Cook"))
-                == "Panel ready. \(choose) Cook times not ready, missing Time Cook.\(advice)")
+                == "Missing Time Cook. Scan again.")
         // Two of a key would be a guess, so the plan wouldn't use either.
         #expect(CameraLaunchModel.readyStatus(for: map("Time Cook", "Cook Time", "1", "2", "3", "0", "Start"))
-                .contains("missing Time Cook."))
+                .contains("Missing Time Cook."))
         #expect(CameraLaunchModel.readyStatus(for: map("Time Cook", "1", "2", "3", "0", "0", "Start"))
-                .contains("missing 0."))
+                .contains("Missing 0."))
         // While the text model loads, aiming differently wouldn't help.
-        #expect(CameraLaunchModel.readyStatus(for: map("Start", nil), warmingUp: true)
-                == "Panel ready. \(choose) Cook times are still getting ready. Scan again in a moment.")
-        #expect(CameraLaunchModel.readyStatus(for: all, warmingUp: true) == "Panel ready. Cook times ready. \(choose)")
+        #expect(CameraLaunchModel.readyStatus(for: map("Start", nil), warmingUp: true) == "Almost ready. Scan again in a moment.")
+        #expect(CameraLaunchModel.readyStatus(for: all, warmingUp: true) == "Ready.")
     }
 
     @Test("A scan without the cook-time keys says so, and still does after leaving and coming back")
@@ -385,33 +380,31 @@ struct CameraLaunchTests {
         // The mock panel has Start, but no Time Cook or digit keys.
         let model = makeModel(pipeline())
         await model.setActive(true).value
-        #expect(!model.status.contains("Cook times"), "Nothing has been scanned yet")
+        #expect(!model.status.contains("Missing"), "Nothing has been scanned yet")
         model.scan()
         await model.waitForWork()
-        let missing = "Cook times not ready, missing Time Cook and the number keys."
-        #expect(model.status.hasPrefix("Panel ready") && model.status.contains(missing))
+        let missing = "Missing Time Cook and the number keys. Scan again."
+        #expect(model.status == missing)
         await model.setActive(false).value
         await model.setActive(true).value
-        #expect(model.status.hasPrefix("Panel ready") && model.status.contains(missing))
+        #expect(model.status == missing)
     }
 
     // MARK: Hearing what a scan found
 
-    @Test("Without VoiceOver, a scan says it's scanning and then what it found, once each")
+    @Test("Without VoiceOver, a scan says it's scanning and then what it found, once each, then chimes")
     func scanSpeaksWithoutVoiceOver() async {
         let speaker = RecordingSpeaker()
         let model = speakingModel(pipeline(surface: ScanSequence([.success(everyKey)])), speaker: speaker)
         await model.setActive(true).value
         model.scan()
         await model.waitForWork()
-        #expect(speaker.spoken == [
-            "Scanning panel. Hold the phone steady.",
-            "Panel ready. Cook times ready. Say a button name or choose one below.",
-        ])
+        #expect(speaker.spoken == ["Scanning. Hold still.", "Ready."])
+        #expect(speaker.earcons == [.ready])
         #expect(model.status == speaker.spoken.last)
     }
 
-    @Test("With VoiceOver on, the app says nothing itself, so VoiceOver reads the status once")
+    @Test("With VoiceOver on, the app says nothing itself, so VoiceOver reads the status once, and it still chimes")
     func scanQuietWithVoiceOver() async {
         let speaker = RecordingSpeaker()
         let model = speakingModel(pipeline(surface: ScanSequence([.success(everyKey)])), speaker: speaker, voiceOver: true)
@@ -419,15 +412,15 @@ struct CameraLaunchTests {
         model.scan()
         await model.waitForWork()
         #expect(speaker.spoken.isEmpty)
-        #expect(model.status == "Panel ready. Cook times ready. Say a button name or choose one below.")
+        #expect(speaker.earcons == [.ready])
+        #expect(model.status == "Ready.")
         #expect(!model.speaksOwnStatus, "VoiceOver is left to read it")
     }
 
-    @Test("Without VoiceOver, a failed scan is said too", arguments: [
-        (Result<SurfaceMap, SurfaceUnderstandingError>.failure(.noPanelFound),
-         "I can't see the panel. Point the phone at the control panel and scan again"),
+    @Test("Without VoiceOver, a failed scan is said too, with no chime", arguments: [
+        (Result<SurfaceMap, SurfaceUnderstandingError>.failure(.noPanelFound), "Point at the panel and scan again"),
         (.failure(.undecodableImage), "That scan didn't work. Try again"),
-        (.success(SurfaceMap(buttons: [], confidence: 1)), "I can't find any buttons. Point the phone at the control panel"),
+        (.success(SurfaceMap(buttons: [], confidence: 1)), "No buttons found. Point at the panel"),
     ])
     func failureSpoken(answer: Result<SurfaceMap, SurfaceUnderstandingError>, line: String) async {
         let speaker = RecordingSpeaker()
@@ -435,14 +428,15 @@ struct CameraLaunchTests {
         await model.setActive(true).value
         model.scan()
         await model.waitForWork()
-        #expect(speaker.spoken == ["Scanning panel. Hold the phone steady.", line])
+        #expect(speaker.spoken == ["Scanning. Hold still.", line])
+        #expect(speaker.earcons.isEmpty)
         #expect(model.status == line && model.error == nil)
     }
 
     @Test("The buttons work while the result is said, and choosing one cuts it off before guiding")
     func choosingCutsOffTheResult() async throws {
         let speaker = RecordingSpeaker()
-        speaker.held = "Panel ready"
+        speaker.held = "Ready"
         let model = speakingModel(pipeline(surface: ScanSequence([.success(everyKey)])), speaker: speaker)
         await model.setActive(true).value
         model.scan()
@@ -452,6 +446,7 @@ struct CameraLaunchTests {
         #expect(!speaker.isHolding)
         await model.waitForWork()
         #expect(speaker.spoken.count == 2, "Nothing else is said over the guidance")
+        #expect(speaker.earcons.isEmpty, "The chime is cut off with the line")
         #expect(model.status == "Reached Popcorn." || model.status.hasPrefix("Guidance ended"))
     }
 
@@ -467,7 +462,7 @@ struct CameraLaunchTests {
         model.sayAButton()
         await model.waitForWork()
         #expect(speaker.spoken.last == model.status)
-        #expect(model.status.hasPrefix(text.isEmpty ? "Didn't hear" : "No button matching"))
+        #expect(model.status == (text.isEmpty ? "Didn't catch that." : "I don't see \(text)."))
         #expect(!model.busy)
     }
 
@@ -484,7 +479,7 @@ struct CameraLaunchTests {
         #expect(surface.photoIDs.count == 2)
         #expect(Set(surface.photoIDs).count == 2, "Every try is a new photo")
         #expect(model.pipeline.panelReference?.photo.id == surface.photoIDs.last)
-        #expect(model.status == "Panel ready. Cook times ready. Say a button name or choose one below.")
+        #expect(model.status == "Ready.")
     }
 
     @Test("At most three photos, and the best one stays as the panel, said once")
@@ -503,8 +498,8 @@ struct CameraLaunchTests {
         #expect(model.pipeline.panelReference?.photo.id == surface.photoIDs.first)
         #expect(model.map?.buttons.map(\.label) == missingStart.buttons.map(\.label))
         #expect(model.hasSelectionContent)
-        #expect(model.status.contains("missing Start."))
-        #expect(speaker.spoken == ["Scanning panel. Hold the phone steady.", model.status])
+        #expect(model.status == "Missing Start. Scan again.")
+        #expect(speaker.spoken == ["Scanning. Hold still.", model.status])
     }
 
     @Test("While the text model loads, one photo, and it says to wait instead of how to aim")
@@ -515,8 +510,7 @@ struct CameraLaunchTests {
         model.scan()
         await model.waitForWork()
         #expect(surface.photoIDs.count == 1)
-        #expect(model.status
-                == "Panel ready. Say a button name or choose one below. Cook times are still getting ready. Scan again in a moment.")
+        #expect(model.status == "Almost ready. Scan again in a moment.")
     }
 
     @Test("Stop and going to the background end the tries, and nothing more is said", arguments: [false, true])
@@ -532,12 +526,11 @@ struct CameraLaunchTests {
         try? await Task.sleep(for: .milliseconds(500))
         #expect(surface.photoIDs.count == 1)
         #expect(!model.busy && !model.scanning)
-        #expect(speaker.spoken == ["Scanning panel. Hold the phone steady."])
+        #expect(speaker.spoken == ["Scanning. Hold still."])
         if !background { #expect(model.status.hasPrefix("Stopped")) }
     }
 
-    @Test("The user's Stop is said once, by the app only without VoiceOver, and a stopped scan says to scan again",
-          arguments: [false, true])
+    @Test("The user's Stop is said once, by the app only without VoiceOver", arguments: [false, true])
     func stopIsSaid(voiceOver: Bool) async {
         let surface = ScanSequence([.success(MockSurfaceMaps.microwave)], latency: .milliseconds(300))
         let speaker = RecordingSpeaker()
@@ -547,9 +540,9 @@ struct CameraLaunchTests {
         await until { surface.photoIDs.count == 1 }
         model.stop(aloud: true)
         await model.waitForWork()
-        #expect(model.status == "Stopped. Scan the panel again.")
+        #expect(model.status == "Stopped.")
         #expect(!model.busy && !model.listening && !model.speaksOwnStatus, "VoiceOver reads the status")
-        #expect(speaker.spoken == (voiceOver ? [] : ["Scanning panel. Hold the phone steady.", "Stopped. Scan the panel again."]))
+        #expect(speaker.spoken == (voiceOver ? [] : ["Scanning. Hold still.", "Stopped."]))
     }
 
     @Test("The buttons work while Stop is said, and the next tap cuts it off")
@@ -568,7 +561,7 @@ struct CameraLaunchTests {
         #expect(!speaker.isHolding)
         model.stop()
         await model.waitForWork()
-        #expect(Array(speaker.spoken.prefix(2)) == ["Scanning panel. Hold the phone steady.", "Stopped. Scan the panel again."])
+        #expect(Array(speaker.spoken.prefix(2)) == ["Scanning. Hold still.", "Stopped."])
     }
 
     @Test("The best photo: one that can guide, then the cook-time keys, then more buttons")
@@ -628,10 +621,11 @@ private final class QuietSpeaker: PlanSpeaking {
     func stop() {}
 }
 
-/// Records what's said. A sentence starting with `held` isn't finished until
-/// it's cut off by `stop()`, like the real one.
+/// Records what's said and played. A sentence starting with `held` isn't
+/// finished until it's cut off by `stop()`, like the real one.
 private final class RecordingSpeaker: PlanSpeaking {
     var spoken: [String] = []
+    var earcons: [Earcon] = []
     var held: String?
     private var holding: CheckedContinuation<Void, Never>?
     var isHolding: Bool { holding != nil }
@@ -640,6 +634,8 @@ private final class RecordingSpeaker: PlanSpeaking {
         spoken.append(text)
         if let held, text.hasPrefix(held) { await withCheckedContinuation { holding = $0 } }
     }
+
+    func play(_ earcon: Earcon) async { earcons.append(earcon) }
 
     func stop() {
         holding?.resume()

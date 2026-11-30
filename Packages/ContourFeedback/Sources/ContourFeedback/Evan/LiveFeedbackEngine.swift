@@ -27,6 +27,9 @@ public final class LiveFeedbackEngine: FeedbackEngine {
     public private(set) var hapticsEnabled = true
     public private(set) var didReachTarget = false
     public private(set) var instructionText = "Press Start to begin."
+    /// Whether arrival says "Target reached." A caller that says what to do next
+    /// itself turns this off; the chime and the success haptic still play.
+    public var speaksArrival = true
 
     // Read-only references expose channel diagnostics to the test screen.
     public var audio: AudioExperienceEngine { audioOutput }
@@ -53,7 +56,7 @@ public final class LiveFeedbackEngine: FeedbackEngine {
             current = state
             didReachTarget = outcome == .arrived
             instructionText = outcome == .arrived ? "Target reached." : "Guidance paused."
-            if voiceEnabled, outcome == .arrived || outcome == .lostTracking {
+            if voiceEnabled, (outcome == .arrived && speaksArrival) || outcome == .lostTracking {
                 try? voiceOutput.start()
                 voiceOutput.update(outcome == .arrived ? .arrived : .paused,
                                    distance: 0, at: ProcessInfo.processInfo.systemUptime)

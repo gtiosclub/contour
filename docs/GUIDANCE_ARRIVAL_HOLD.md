@@ -29,7 +29,8 @@ Audio proximity beats stop during the hold; Stop interrupts directional speech
 once on entry and is not repeated on subsequent target samples. After the
 1,250 ms dwell, the continuous player is stopped before the arrival chime/voice
 and standard iOS success haptic begin. Confirmed speech says Target reached
-without repeating Stop. The success haptic is a confirmation
+without repeating Stop; inside a plan it stays quiet, since the plan says what
+to press next itself. The success haptic is a confirmation
 signal, separate from both the entry tap and the continuous hold.
 The strength slider controls the sustained hold; contact uses maximum strength
 whenever haptic intensity is nonzero. Channel switches remain independent; muting haptics does not change the dwell.
