@@ -126,3 +126,14 @@ func voiceTrackingGap() {
     #expect(policy.update(.direction(.right, near: true), distance: 0.12,
                           at: 4.8, isSpeaking: false) == [.nearRight])
 }
+
+@Test func panelDriftGetsTheNextFreeSpeechSlotOnlyWhileCurrent() {
+    var warning = PanelDriftSpeechPolicy()
+    #expect(warning.update("Aim right.", isSpeaking: true) == .wait)
+    #expect(warning.update(nil, isSpeaking: false) == .guide)
+    #expect(warning.update("Aim right.", isSpeaking: true) == .wait)
+    #expect(warning.update("Aim up.", isSpeaking: false) == .speak("Aim up."))
+    #expect(warning.update("Aim up.", isSpeaking: false) == .guide)
+    #expect(warning.update(nil, isSpeaking: false) == .guide)
+    #expect(warning.update("Aim left.", isSpeaking: false) == .speak("Aim left."))
+}

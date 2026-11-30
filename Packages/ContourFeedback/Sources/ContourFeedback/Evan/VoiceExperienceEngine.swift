@@ -7,7 +7,7 @@ import Foundation
 import Observation
 
 /// Semantic input from the axis-locking guidance model; never derives a second
-/// competing direction from distance. All speech is bundled, whole-phrase audio.
+/// competing direction from distance. Finger guidance uses bundled, whole-phrase audio.
 public enum ExperienceVoiceGuidance: Equatable, Sendable {
     public enum Direction: String, Sendable {
         case left, right, up, down
@@ -122,6 +122,27 @@ struct ExperienceVoicePolicy {
     }
 }
 
+/// Give a current drift warning the next free speech slot. No text is
+/// retained while waiting, so a correction can withdraw a pending cue.
+struct PanelDriftSpeechPolicy {
+    enum Decision: Equatable {
+        case guide, wait, speak(String)
+    }
+
+    private var warned = false
+
+    mutating func update(_ warning: String?, isSpeaking: Bool) -> Decision {
+        guard let warning else {
+            warned = false
+            return .guide
+        }
+        guard !warned else { return .guide }
+        guard !isSpeaking else { return .wait }
+        warned = true
+        return .speak(warning)
+    }
+}
+
 /// Retain for the test session. The caller stops this engine on mute, navigation,
 /// backgrounding, interruption, and headphone disconnection.
 @MainActor
@@ -135,6 +156,9 @@ public final class VoiceExperienceEngine {
     @ObservationIgnored private var players: [ExperienceVoiceCue: AVAudioPlayer] = [:]
     @ObservationIgnored private var playbackTask: Task<Void, Never>?
     @ObservationIgnored private var playbackID: UUID?
+    @ObservationIgnored private lazy var synthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored private var panelDriftSpeech = PanelDriftSpeechPolicy()
+    @ObservationIgnored private var speakingPanelWarning = false
 
     public var playbackRate: Float = 1
 
@@ -173,9 +197,11 @@ public final class VoiceExperienceEngine {
         }
     }
 
-    public func update(_ guidance: ExperienceVoiceGuidance, distance: Double, at time: TimeInterval) {
-        guard isRunning,
-              let cues = policy.update(guidance, distance: distance, at: time, isSpeaking: isSpeaking) else { return }
+    public func update(_ guidance: ExperienceVoiceGuidance, distance: Double, at time: TimeInterval,
+                       panelDriftWarning: String? = nil) {
+        guard isRunning else { return }
+        guard !updatePanelDriftWarning(panelDriftWarning) else { return }
+        guard let cues = policy.update(guidance, distance: distance, at: time, isSpeaking: isSpeaking) else { return }
         cancelPlayback()
         let id = UUID()
         playbackID = id
@@ -208,9 +234,42 @@ public final class VoiceExperienceEngine {
         policy.beginTrackingGap()
     }
 
+    @discardableResult
+    func updatePanelDriftWarning(_ warning: String?) -> Bool {
+        guard isRunning else { return false }
+        switch panelDriftSpeech.update(warning, isSpeaking: isSpeaking) {
+        case .wait: return true
+        case .guide: return speakingPanelWarning
+        case let .speak(text):
+            speakPanelWarning(text)
+            return true
+        }
+    }
+
+    func speakPanelWarning(_ text: String) {
+        guard isRunning else { return }
+        cancelPlayback()
+        let id = UUID()
+        playbackID = id
+        isSpeaking = true
+        speakingPanelWarning = true
+        synthesizer.speak(AVSpeechUtterance(string: text))
+        playbackTask = Task { @MainActor [weak self] in
+            repeat {
+                do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+                guard self?.playbackID == id else { return }
+            } while self?.synthesizer.isSpeaking == true
+            self?.speakingPanelWarning = false
+            self?.isSpeaking = false
+            self?.playbackID = nil
+            self?.playbackTask = nil
+        }
+    }
+
     public func stop() {
         cancelPlayback()
         isRunning = false
+        panelDriftSpeech = PanelDriftSpeechPolicy()
         policy = ExperienceVoicePolicy()
     }
 
@@ -223,6 +282,8 @@ public final class VoiceExperienceEngine {
         playbackTask?.cancel()
         playbackTask = nil
         for player in players.values { player.stop() }
+        if speakingPanelWarning { synthesizer.stopSpeaking(at: .immediate) }
+        speakingPanelWarning = false
         isSpeaking = false
     }
 

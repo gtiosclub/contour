@@ -417,6 +417,10 @@ final class ContourPipeline {
         var arrivalHold = GuidanceArrivalHold()
         var arrived = false
         var cannotTrack = false
+        var visibility = PanelVisibilityPolicy()
+        var visibilityAlert: PanelVisibilityAlert?
+        var lastVisibilityFrame: Date?
+        var panelLossWarning: String?
         for await frame in source.frames() {
             if Task.isCancelled || generation != session { break }
             if let live = source as? any GuidanceTrackingSession {
@@ -442,8 +446,34 @@ final class ContourPipeline {
                 cannotTrack = true
                 break
             }
+            let sample = (guidanceSamples?.get()).flatMap { $0.frame.timestamp >= frame.timestamp ? $0 : nil }
+            if let sample {
+                if sample.frame.timestamp != lastVisibilityFrame {
+                    lastVisibilityFrame = sample.frame.timestamp
+                    visibilityAlert = visibility.update(sample.visibilityQuad, at: sample.frame.timestamp)
+                    if case let .outOfView(direction) = visibilityAlert {
+                        if panelLossWarning == nil {
+                            panelLossWarning = "Panel out of view. Aim your phone \(direction.rawValue)."
+                        }
+                    } else if sample.visibilityQuad != nil {
+                        panelLossWarning = nil
+                    }
+                }
+            } else {
+                visibilityAlert = visibility.update(nil, at: frame.timestamp)
+            }
+
             let now = guidanceNow()
-            let decision = loss.update(isUsable: frame.trackingQuality != .lost, at: now)
+            let decision = loss.update(isUsable: frame.trackingQuality != .lost && panelLossWarning == nil, at: now)
+            if let panelLossWarning, let live = feedback as? LiveFeedbackEngine {
+                arrivalHold.reset()
+                guidanceTargetFrame = nil
+                guidanceGap = nil
+                announced = .lostTracking
+                await live.present(.outcome(.lostTracking, at: frame.timestamp),
+                                   panelDriftWarning: nil, panelLossWarning: panelLossWarning)
+                continue
+            }
             switch decision {
             case .quiet:
                 // The preview may keep the last outline on its original image
@@ -463,8 +493,7 @@ final class ContourPipeline {
                 let gap = Self.gap(in: frame)
                 if gap != guidanceGap { guidanceGap = gap }
             }
-            if frame.trackingQuality != .lost, let sample = guidanceSamples?.get(),
-               sample.frame.timestamp >= frame.timestamp {
+            if frame.trackingQuality != .lost, let sample {
                 guidanceTargetFrame = GuidanceTargetFrame(sample: sample, target: target, sessionID: session)
             } else {
                 guidanceTargetFrame = nil
@@ -474,7 +503,11 @@ final class ContourPipeline {
 
             if let outcome = state.outcome, outcome == announced { continue }
             announced = state.outcome
-            await feedback.present(state)
+            if let live = feedback as? LiveFeedbackEngine, case let .drifting(direction) = visibilityAlert {
+                await live.present(state, panelDriftWarning: "Panel near the edge. Aim your phone a little \(direction.rawValue).")
+            } else {
+                await feedback.present(state)
+            }
             if state.outcome == .arrived {
                 guard generation == session, !Task.isCancelled else { break }
                 arrived = true
