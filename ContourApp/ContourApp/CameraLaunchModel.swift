@@ -31,7 +31,9 @@ final class CameraLaunchModel {
     private(set) var planNote: String?
     private let openAI: OpenAIPlans?
     private var speaking = false
-    private let listen: @MainActor (SurfaceMap) async throws -> VoiceRequest.Heard
+    private(set) var voiceTranscript = ""
+    private(set) var voiceLevel = 0.0
+    private let listen: VoiceRequest.Listener
     private let listenForNext: @MainActor () async throws -> Bool
     private let speaker: any PlanSpeaking
     private let voiceOverRunning: @MainActor () -> Bool
@@ -47,7 +49,10 @@ final class CameraLaunchModel {
     private var lifecycleID = UUID()
 
     init(camera: CameraService, pipeline: ContourPipeline,
-         listen: @escaping @MainActor (SurfaceMap) async throws -> VoiceRequest.Heard = { try await VoiceRequest().listen(for: $0) },
+         listen: (@MainActor (SurfaceMap) async throws -> VoiceRequest.Heard)? = nil,
+         listenWithUpdates: @escaping VoiceRequest.Listener = { map, report in
+             try await VoiceRequest().listen(for: map, onProgress: report)
+         },
          listenForNext: @escaping @MainActor () async throws -> Bool = { try await VoiceRequest().listenForNext() },
          speaker: any PlanSpeaking = PlanSpeaker(),
          openAI: OpenAIPlans? = nil,
@@ -56,7 +61,12 @@ final class CameraLaunchModel {
          reminderDelay: Duration = .seconds(4)) {
         self.camera = camera
         self.pipeline = pipeline
-        self.listen = listen
+        // `listen` is a listener with nothing to show while it listens, like a test stub.
+        if let listen {
+            self.listen = { map, _ in try await listen(map) }
+        } else {
+            self.listen = listenWithUpdates
+        }
         self.listenForNext = listenForNext
         self.speaker = speaker
         self.openAI = openAI
@@ -177,6 +187,8 @@ final class CameraLaunchModel {
         speaker.stop()
         busy = false
         listening = false
+        voiceTranscript = ""
+        voiceLevel = 0
         guiding = false
         scanning = false
         plan = nil
@@ -373,11 +385,20 @@ final class CameraLaunchModel {
         guard ready, let map, pipeline.canGuide else { return }
         let referenceID = pipeline.panelReference?.photo.id
         replaceWork {
+            let voiceRequestID = self.requestID
             self.listening = true
-            self.status = "Listening. Say the name of a button on the panel."
+            self.status = "Listening..."
             let heard: VoiceRequest.Heard
             do {
-                heard = try await self.listen(map)
+                heard = try await self.listen(map) { update in
+                    guard self.requestID == voiceRequestID, self.listening, !Task.isCancelled else { return }
+                    switch update {
+                    case .level(let level):
+                        self.voiceLevel = level
+                    case .transcript(let text):
+                        self.voiceTranscript = text
+                    }
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -385,21 +406,30 @@ final class CameraLaunchModel {
                 // buttons all still work.
                 guard !Task.isCancelled else { return }
                 self.listening = false
+                self.voiceTranscript = ""
+                self.voiceLevel = 0
                 // Like a scan's last line, a tap cuts it off.
                 self.busy = false
                 await self.announce("Voice isn't available. Choose a button below.")
                 if !Task.isCancelled { self.error = error.localizedDescription }
                 return
             }
-            self.listening = false
             try Task.checkCancellation()
-            guard self.pipeline.panelReference?.photo.id == referenceID else { return }
+            self.listening = false
+            self.voiceLevel = 0
+            guard self.pipeline.panelReference?.photo.id == referenceID else {
+                self.voiceTranscript = ""
+                return
+            }
             guard !heard.text.isEmpty else {
+                self.voiceTranscript = ""
                 await self.finish("Didn't hear anything. Try speaking again or choose a button below.")
                 return
             }
+            if self.voiceTranscript.isEmpty { self.voiceTranscript = heard.text }
             switch CookTimePlan.make(for: heard.text, in: map) {
             case .missing(let sentence):
+                self.voiceTranscript = ""
                 self.notePhonePlan()
                 await self.announce(sentence)
                 return
@@ -417,6 +447,7 @@ final class CameraLaunchModel {
                 return
             }
             guard let button = heard.button else {
+                self.voiceTranscript = ""
                 await self.finish("No button matching “\(heard.text)”. Try again or choose a button below.")
                 return
             }
@@ -538,7 +569,7 @@ final class CameraLaunchModel {
     /// fired, ends up here, so say how to move on.
     nonisolated static func reminder(for gap: String, inPlan: Bool) -> String {
         if gap == ContourPipeline.panelLost {
-            return "Can't see the panel. Point the phone at it, or tap Stop, in the middle of the screen."
+            return "Can't see the panel. Point the phone at it, or tap Stop, at the bottom center of the screen."
         }
         return inPlan ? "Can't see your finger. Hold it near the panel, or tap Move on if you've pressed the key."
             : "Can't see your finger. Hold it near the panel."
@@ -688,7 +719,16 @@ final class CameraLaunchModel {
             await cleanup.value
             guard requestID == id, !Task.isCancelled, active else { return }
             defer {
-                if requestID == id { busy = false; listening = false; guiding = false; canMoveOn = false }
+                if requestID == id {
+                    if listening {
+                        voiceTranscript = ""
+                        voiceLevel = 0
+                    }
+                    busy = false
+                    listening = false
+                    guiding = false
+                    canMoveOn = false
+                }
             }
             do { try await operation() }
             catch is CancellationError { }

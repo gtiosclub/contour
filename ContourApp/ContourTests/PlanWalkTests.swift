@@ -617,6 +617,8 @@ struct PlanWalkTests {
         // A finger taken away after pressing the key, before arrival fired, is how
         // a plan gets stuck, so that reminder says how to move on.
         #expect(reminder.contains(panelLost ? "tap Stop" : "tap Move on"))
+        // Where the screen draws it: Stop is the main circle at the bottom.
+        if panelLost { #expect(reminder.hasSuffix("tap Stop, at the bottom center of the screen.")) }
         #expect(!NextWord.isIn(reminder))
         await until { speaker.spoken.filter { $0 == reminder }.count >= 2 }
         #expect(model.plan != nil && model.guiding && model.planIndex == 0 && model.canMoveOn)

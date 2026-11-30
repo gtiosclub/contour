@@ -33,6 +33,14 @@ struct VoiceRequest {
         var button: SurfaceMap.Button?
     }
 
+    enum Progress {
+        case level(Double)
+        case transcript(String)
+    }
+
+    typealias ProgressHandler = @MainActor (Progress) -> Void
+    typealias Listener = @MainActor (SurfaceMap, @escaping ProgressHandler) async throws -> Heard
+
     /// How long the recognizer can stay silent before the sentence counts as said.
     /// It delivers words in bursts about a second apart, even mid-sentence: stopping
     /// at exactly 1 s cut "cook for a minute and a half" down to "cook for a minute".
@@ -41,8 +49,11 @@ struct VoiceRequest {
     /// Listens to one whole request, until the recognizer finishes a sentence, goes
     /// quiet, or `timeout` passes, then looks up the button it names. Waiting for
     /// the whole sentence keeps "cook for a minute and a half" from stopping at "cook".
-    func listen(for map: SurfaceMap, timeout: Duration = .seconds(8)) async throws -> Heard {
-        let text = try await transcribe(timeout: timeout, quiet: Self.sentenceQuiet, announces: true) { _, isFinal in
+    /// `onProgress` gets the microphone level and the words so far, for the screen.
+    func listen(for map: SurfaceMap, timeout: Duration = .seconds(8),
+                onProgress: ProgressHandler? = nil) async throws -> Heard {
+        let text = try await transcribe(timeout: timeout, quiet: Self.sentenceQuiet, announces: true,
+                                        onProgress: onProgress) { _, isFinal in
             isFinal
         }
         return Heard(text: text, button: ButtonLookup.button(for: text, in: map))
@@ -87,6 +98,7 @@ struct VoiceRequest {
     /// The last thing heard before `isDone` said to stop, `quiet` passed with no new
     /// words, or `timeout` passed. Silence before the first word never counts as quiet.
     private func transcribe(timeout: Duration, quiet: Duration?, announces: Bool,
+                            onProgress: ProgressHandler? = nil,
                             until isDone: (String, Bool) -> Bool) async throws -> String {
         try Task.checkCancellation()
         let transcriber = try await Self.transcriber()
@@ -122,6 +134,19 @@ struct VoiceRequest {
             await analyzer.cancelAndFinishNow()
             throw VoiceRequestError.noMicrophone
         }
+        let meter = onProgress.map { report in
+            let output = input.captureAudioDataOutput
+            return Task { @MainActor in
+                while !Task.isCancelled {
+                    let power = output.connection(with: .audio)?.audioChannels.map(\.averagePowerLevel).max()
+                    let level = power.map { $0.isFinite ? min(1, max(0, Double($0 + 55) / 45)) : 0 } ?? 0
+                    report(.level(level))
+                    do { try await Task.sleep(for: .milliseconds(50)) }
+                    catch { return }
+                }
+            }
+        }
+        defer { meter?.cancel() }
 
         // Stop listening at the time limit, after the quiet, or as soon as this
         // task is cancelled; any of these ends the results below.
@@ -141,10 +166,14 @@ struct VoiceRequest {
         defer { deadline.cancel() }
 
         var heard = ""
+        var finalizedTranscript = ""
         do {
             try await withTaskCancellationHandler {
                 for try await result in transcriber.results {
                     let text = String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let transcript = [finalizedTranscript, text].filter { !$0.isEmpty }.joined(separator: " ")
+                    if result.isFinal { finalizedTranscript = transcript }
+                    onProgress?(.transcript(transcript))
                     guard !text.isEmpty else { continue }
                     heard = text
                     lastWords.withLock { $0 = .now }
