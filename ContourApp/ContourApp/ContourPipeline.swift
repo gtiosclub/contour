@@ -448,8 +448,8 @@ final class ContourPipeline {
         // Said in place of "Guidance paused." It keeps the first direction seen
         // until the panel is back in view.
         var panelLossWarning: String?
-        // Off by default until it's tuned: a finger starting beside the key can
-        // bounce up and down before it turns. Developer tools can turn it on.
+        // Off by default until it's been tried on the Demo Day microwave.
+        // Developer tools can turn it on.
         #if DEBUG
         let straighter = UserDefaults.standard.object(forKey: Self.straighterRouteKey) as? Bool ?? false
         #else

@@ -51,7 +51,7 @@ struct DebugMenu: View {
                         .foregroundStyle(.secondary)
                     Toggle("Straighter route", isOn: $straighterRoute)
                         .frame(minHeight: 44)
-                    Text("Experimental, off by default. Picks left, right, up or down by the panel's real shape, so a key below the finger gets Move down first. A finger starting beside the key can bounce up and down before it turns.")
+                    Text("Experimental, off by default. Picks left, right, up or down by the panel's real shape, so a key below the finger gets Move down first. Once the finger is in the key's row or column, it goes straight along it to the key.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
