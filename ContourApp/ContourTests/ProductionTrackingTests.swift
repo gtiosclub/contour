@@ -39,11 +39,11 @@ struct ProductionTrackingTests {
         await session.stop()
     }
 
-    @Test("The phone pipeline defaults to the original hybrid when world tracking is available")
+    @Test("The phone pipeline defaults to hybrid with predicted search and MAGSAC when world tracking is available")
     func phoneDefaults() async throws {
         let camera = CameraService(worldTracking: true)
         let pipeline = ContourPipeline.live(camera: camera)
-        #expect(pipeline.trackingMethod == (camera.usesWorldTracking ? .hybrid : .features))
+        #expect(pipeline.trackingMethod == (camera.usesWorldTracking ? .magsacHybrid : .features))
         let fixture = try ProductionFixture()
         let independent = try pipeline.sessionFactory(fixture.camera, .features,
             FeatureTrackingOptions(excludeHighlights: false, normalizeContrast: true), nil)

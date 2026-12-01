@@ -292,6 +292,38 @@ struct MockFeedbackTests {
         }
     }
 
+    /// Start's oval is 0.1125 by 0.027. Inside its row band but beside the oval the
+    /// route runs straight left, and inside its column band straight down, so the
+    /// turn comes at the oval's edge instead of in the dead zone, which the aspect
+    /// shrinks to under a millimetre. In both bands, the farther axis is finished.
+    @Test("on a tall strip, inside the key's row or column the route runs straight", arguments: [
+        (PanelPoint(x: 0.95, y: 0.79), PanelVector(dx: -1, dy: 0)),
+        (PanelPoint(x: 0.84, y: 0.70), PanelVector(dx: 0, dy: 1)),
+        (PanelPoint(x: 0.651, y: 0.756), PanelVector(dx: 1, dy: 0)),
+    ])
+    func tallStripRunsStraightInBand(fingertip: PanelPoint, expected: PanelVector) throws {
+        let start = SurfaceMap.Button(label: "Start", bounds: PanelRect(x: 0.616, y: 0.746, width: 0.25, height: 0.06),
+                                      confidence: 1)
+        #expect(!MockGuidance.isInArrivalZone(fingertip, of: start))
+        let real = try #require(MockGuidance.state(for: frame(at: fingertip), target: start, panelAspect: 3.38).vector)
+        #expect(real.direction == expected)
+        // Distance stays in panel units.
+        let square = try #require(MockGuidance.state(for: frame(at: fingertip), target: start).vector)
+        #expect(real.normalizedDistance == square.normalizedDistance)
+    }
+
+    @Test("at an aspect of 1 there's no band, so the route is the plain one")
+    func squareAspectHasNoBand() throws {
+        let start = SurfaceMap.Button(label: "Start", bounds: PanelRect(x: 0.616, y: 0.746, width: 0.25, height: 0.06),
+                                      confidence: 1)
+        let finger = frame(at: PanelPoint(x: 0.95, y: 0.79))
+        let square = MockGuidance.state(for: finger, target: start, panelAspect: 1)
+        #expect(square == MockGuidance.state(for: finger, target: start))
+        #expect(square == MockGuidance.state(fingertip: finger.fingertip, target: start.bounds.center,
+                                             timestamp: finger.timestamp, arrivalRadius: 0))
+        #expect(try #require(square.vector).direction.dy != 0)
+    }
+
     @Test("a lost frame becomes lostTracking")
     func lostBecomesOutcome() {
         let state = MockGuidance.state(

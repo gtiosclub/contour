@@ -44,12 +44,16 @@ public enum MockGuidance {
     ///     sideways is much shorter than one unit down. The direction is taken
     ///     in real proportions, so "left or down first" follows the hand's
     ///     actual path. Distance and arrival stay in panel units.
+    ///   - band: half-sizes of the target's arrival oval. Inside its row band
+    ///     (or column band) but outside the oval, the direction runs straight
+    ///     along the other axis. `nil` leaves the direction alone.
     public static func state(
         fingertip: PanelPoint?,
         target: PanelPoint,
         timestamp: Date,
         arrivalRadius: Double = 0.05,
-        panelAspect: Double = 1
+        panelAspect: Double = 1,
+        band: (x: Double, y: Double)? = nil
     ) -> GuidanceState {
         guard let fingertip else {
             return GuidanceState(timestamp: timestamp, vector: nil)
@@ -66,7 +70,15 @@ public enum MockGuidance {
             )
         }
 
-        let real = PanelVector(dx: raw.dx, dy: raw.dy * panelAspect)
+        var real = PanelVector(dx: raw.dx, dy: raw.dy * panelAspect)
+        if let band {
+            // Inside the key's row (or column) but outside its oval: go straight
+            // along the other axis, so the turn comes near the key's edge, not at the
+            // 0.01 dead zone (which the aspect shrinks to under a millimetre).
+            // In both bands, finish the farther one.
+            let ex = abs(raw.dx) / band.x, ey = abs(raw.dy) / band.y
+            if ey <= 1, ex > 1 || ey < ex { real.dy = 0 } else if ex <= 1 { real.dx = 0 }
+        }
         return GuidanceState(
             timestamp: timestamp,
             vector: GuidanceVector(
@@ -88,7 +100,10 @@ public enum MockGuidance {
     /// and in panel diagonals, so 0.01 is a square of 0.014 panel units either side
     /// of the center. Where that square pokes out of a small oval (both half-sizes
     /// under about 0.02), a finger just outside the oval hears "Move slowly" with
-    /// no direction to follow.
+    /// no direction to follow. That's at a panel aspect of 1, which is all guidance
+    /// uses unless the straighter route is on. With it on, `state(for:)` puts the
+    /// whole distance on one axis inside the oval's row or column band, so outside
+    /// the oval there's always a direction while `floor` stays above 0.0142.
     public enum ArrivalTuning {
         /// Each half of the oval as a share of the key's width or height. Under
         /// 0.5, a key's oval stays inside the key and off its neighbour's center.
@@ -142,7 +157,8 @@ public enum MockGuidance {
             target: target.bounds.center,
             timestamp: frame.timestamp,
             arrivalRadius: 0,
-            panelAspect: panelAspect
+            panelAspect: panelAspect,
+            band: panelAspect == 1 ? nil : arrivalZone(for: target)
         )
     }
 }
