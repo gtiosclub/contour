@@ -92,6 +92,23 @@ struct PanelVisibilityTests {
         #expect(policy.update(quad(right: 0.75, top: 0.1, bottom: 0.9), at: start + 1.0) == nil)
     }
 
+    @Test func aPanelTallerThanTheViewsMiddleClearsAfterDriftingDown() {
+        var policy = PanelVisibilityPolicy()
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        // 0.8 tall and drifting down: its bottom can never be more than 0.16 in
+        // while the top stays out of the margin.
+        _ = policy.update(quad(right: 0.75, top: 0.13, bottom: 0.93), at: start)
+        _ = policy.update(quad(right: 0.75, top: 0.14, bottom: 0.94), at: start + 0.2)
+        #expect(policy.update(quad(right: 0.75, top: 0.15, bottom: 0.95), at: start + 0.4) == .drifting(.down))
+        var results: [PanelVisibilityAlert?] = []
+        for frame in 0...30 {
+            results.append(policy.update(quad(right: 0.75, top: 0.05, bottom: 0.85), at: start + 0.5 + Double(frame) / 30))
+        }
+        #expect(!results.contains(.drifting(.up)))
+        // Clear for half a second from +0.5 s, then gone.
+        #expect(results.suffix(15).allSatisfy { $0 == nil })
+    }
+
     @Test func outOfViewReplacesTheDriftAndStartsOver() {
         var policy = PanelVisibilityPolicy()
         let start = Date(timeIntervalSinceReferenceDate: 0)

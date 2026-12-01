@@ -88,7 +88,12 @@ public struct PanelVisibilityPolicy: Sendable {
         if !drifting.isEmpty {
             if drift == nil { drift = Drift(direction: direction, edges: drifting) } else { drift?.edges = drifting }
         }
-        let clear = drift?.edges.allSatisfy { gaps[$0] > 2 * Self.margin } ?? true
+        // A drifted edge is back in once it is clearly in, or, for a panel too big
+        // to be clearly in on that axis, out of the margin and no closer to its
+        // side than the opposite edge is to its own (0^1 is left/right, 2^3 top/bottom).
+        let clear = drift?.edges.allSatisfy {
+            gaps[$0] > 2 * Self.margin || (gaps[$0] > Self.margin && gaps[$0] >= gaps[$0 ^ 1])
+        } ?? true
         return holdingDrift(clear: clear, toward: gaps.min()! <= Self.margin ? direction : nil, at: time)
     }
 
