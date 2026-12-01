@@ -31,6 +31,9 @@ struct KeypadReader: Sendable {
 
     var recognizer: LabelReader.Recognizer = LabelReader.recognize
     /// How long the panel tiles and the whole read may take before the answer is dropped.
+    /// The whole read's cap is a deadline every Vision call keeps: each gets its
+    /// own share or what's left before the deadline, whichever is less, and none
+    /// starts after it.
     var panelLimit: Duration = .seconds(2)
     var readLimit: Duration = .seconds(4)
     /// How long the Start crops, and then the box under the 9, may take. They're
@@ -61,21 +64,22 @@ struct KeypadReader: Sendable {
     ///
     /// - Throws: `TimedOut`, `CancellationError`, or whatever recognition throws.
     func read(in photo: PanelPhoto, panel: PanelQuad, adding buttons: [SurfaceMap.Button]) async throws -> Reading {
-        try await Self.within(readLimit) {
-            let started = ContinuousClock.now
+        let deadline = ContinuousClock.now + readLimit
+        return try await Self.within(readLimit) {
             let image = try photo.cgImage()
             let size = CGSize(width: image.width, height: image.height)
             let enlargement = Self.enlargement(for: size)
 
             let panelTiles = Self.tiles(of: Self.box(of: panel, in: size), across: 3, fraction: 0.5)
-            var words = try await Self.within(self.panelLimit) {
-                try await self.words(in: image, tiles: panelTiles, scale: 3 * enlargement)
+            var words = try await Self.within(min(self.panelLimit, Self.left(before: deadline))) {
+                try await self.words(in: image, tiles: panelTiles, scale: 3 * enlargement, before: deadline)
             }
             var stage = 1
             var grid = Self.keypad(in: words, size: size)
             if grid == nil, !Self.digits(in: words).isEmpty {
                 let frame = CGRect(origin: .zero, size: size)
-                words += try await self.words(in: image, tiles: Self.tiles(of: frame, across: 5, fraction: 0.333), scale: 3 * enlargement)
+                words += try await self.words(in: image, tiles: Self.tiles(of: frame, across: 5, fraction: 0.333),
+                                              scale: 3 * enlargement, before: deadline)
                 stage = 2
                 grid = Self.keypad(in: words, size: size)
             }
@@ -93,18 +97,18 @@ struct KeypadReader: Sendable {
             // late: a Start cap due 0.1 s before the read's lost to it in a test.
             // Beside the 0 first, then below the keypad, until one reads Start.
             if needsStart, Self.startWord(in: words, grid: grid) == nil,
-               self.readLimit - started.duration(to: .now) > self.startLimit * 2 {
+               Self.left(before: deadline) > self.startLimit * 2 {
                 let read = words
                 words += await self.extraWords(in: image, tiles: grid.bottomRowCrop(in: size) + grid.startCrops(in: size),
-                                               scale: 2 * enlargement, within: self.startLimit,
+                                               scale: 2 * enlargement, within: self.startLimit, before: deadline,
                                                until: { Self.startWord(in: read + $0, grid: grid) != nil })
             }
             // The box under the 9, for either key.
             if needsTimeCook && Self.timeCookLabel(in: words, grid: grid) == nil
                 || needsStart && Self.startWord(in: words, grid: grid) == nil,
-               self.readLimit - started.duration(to: .now) > self.timeCookLimit * 2 {
+               Self.left(before: deadline) > self.timeCookLimit * 2 {
                 words += await self.extraWords(in: image, tiles: grid.timeCookCrop(in: size), scale: 2 * enlargement,
-                                               within: self.timeCookLimit)
+                                               within: self.timeCookLimit, before: deadline)
             }
             if needsStart, let start = Self.startWord(in: words, grid: grid) {
                 merged += Self.startButton(on: start, size: size, panel: panel)
@@ -150,13 +154,23 @@ struct KeypadReader: Sendable {
                       width: (right - left) * size.width, height: (bottom - top) * size.height)
     }
 
+    /// How long until `deadline`, or zero once it has passed.
+    static func left(before deadline: ContinuousClock.Instant) -> Duration {
+        max(.zero, ContinuousClock.now.duration(to: deadline))
+    }
+
     /// Every word in `tiles`, each tile enlarged by `scale` first. `.accurate` only:
     /// `.fast` found no keypad at all on the recorded frames.
-    private func words(in image: CGImage, tiles: [CGRect], scale: Double) async throws -> [LabelReader.Word] {
+    ///
+    /// - Throws: `TimedOut` instead of starting a tile at or after `deadline`.
+    private func words(in image: CGImage, tiles: [CGRect], scale: Double,
+                       before deadline: ContinuousClock.Instant) async throws -> [LabelReader.Word] {
         var words: [LabelReader.Word] = []
         for tile in tiles {
             try Task.checkCancellation()
-            let observations = try await recognizer(try Self.enlarged(image, tile: tile, by: scale), .accurate)
+            let enlarged = try Self.enlarged(image, tile: tile, by: scale)
+            guard Self.left(before: deadline) > .zero else { throw TimedOut() }
+            let observations = try await recognizer(enlarged, .accurate)
             words += LabelReader().locateWords(in: observations, panel: .fullFrame).map { word in
                 LabelReader.Word(text: word.text,
                                  left: tile.minX + word.left * tile.width, right: tile.minX + word.right * tile.width,
@@ -166,17 +180,20 @@ struct KeypadReader: Sendable {
         return words
     }
 
-    /// The words in `tiles`, read one tile at a time until `limit` runs out or
-    /// `enough` says so. The tile that runs out of time is dropped, and so are the
-    /// ones after it, but the ones before it count.
+    /// The words in `tiles`, read one tile at a time until `limit` or `deadline`
+    /// runs out, or `enough` says so. The tile that runs out of time is dropped,
+    /// and so are the ones after it, but the ones before it count.
     private func extraWords(in image: CGImage, tiles: [CGRect], scale: Double, within limit: Duration,
+                            before deadline: ContinuousClock.Instant,
                             until enough: ([LabelReader.Word]) -> Bool = { _ in false }) async -> [LabelReader.Word] {
         let started = ContinuousClock.now
         var words: [LabelReader.Word] = []
         for tile in tiles {
-            let left = limit - started.duration(to: .now)
+            let left = min(limit - started.duration(to: .now), Self.left(before: deadline))
             guard left > .zero,
-                  let read = try? await Self.within(left, { try await self.words(in: image, tiles: [tile], scale: scale) })
+                  let read = try? await Self.within(left, {
+                      try await self.words(in: image, tiles: [tile], scale: scale, before: deadline)
+                  })
             else { break }
             words += read
             if enough(words) { break }

@@ -850,6 +850,12 @@ private func blankPhoto(width: Int = 300, height: Int = 300) throws -> PanelPhot
 
 private struct Boom: Error {}
 
+/// How much later than its cap a capped call may come back. A GitHub runner has
+/// three cores shared by 300 tests that all start at once, and there a bare 50 ms
+/// cap came back after 2.7 s (run 46526244801), so CI gets 5 s. That's still a
+/// quarter of the 20 s a stuck call takes, so a cap that doesn't hold still fails.
+private let capSlack: Duration = TextRecognitionCheck.onCI ? .seconds(5) : .seconds(1)
+
 @Test("the cap gives back the answer when the work is quicker")
 func capPassesTheAnswer() async throws {
     #expect(try await KeypadReader.within(.seconds(5)) { 42 } == 42)
@@ -862,7 +868,7 @@ func capHoldsOnStuckWork() async throws {
     await #expect(throws: KeypadReader.TimedOut.self) {
         _ = try await KeypadReader.within(.milliseconds(50)) { await ignoringCancellation() }
     }
-    #expect(started.duration(to: .now) < .seconds(2))
+    #expect(started.duration(to: .now) < .milliseconds(50) + capSlack)
 }
 
 @Test("cancelling the caller returns at once, even when the work ignores it")
@@ -874,7 +880,7 @@ func cancellingThrows() async throws {
     let started = ContinuousClock.now
     task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
-    #expect(started.duration(to: .now) < .seconds(2))
+    #expect(started.duration(to: .now) < capSlack)
 }
 
 /// The scan with its keypad reader swapped.
@@ -893,13 +899,47 @@ func theRealCaps() {
 @Test("a stuck read hits either cap and the scan keeps its buttons")
 func stuckReadKeepsTheButtons() async throws {
     let buttons = [box("Start", x: 0.5, y: 0.5)]
-    for reader in [KeypadReader(recognizer: stuck, panelLimit: .milliseconds(100)),
-                   KeypadReader(recognizer: stuck, readLimit: .milliseconds(100))] {
+    let photo = try blankPhoto()
+    // One cap at a time: the other is a minute, so only this one can end the read.
+    for reader in [KeypadReader(recognizer: stuck, panelLimit: .milliseconds(100), readLimit: .seconds(60)),
+                   KeypadReader(recognizer: stuck, panelLimit: .seconds(60), readLimit: .milliseconds(100))] {
         let started = ContinuousClock.now
-        let result = try await scan(reader).addingKeypad(to: buttons, in: try blankPhoto(), panel: .fullFrame)
+        let result = try await scan(reader).addingKeypad(to: buttons, in: photo, panel: .fullFrame)
         #expect(result == buttons)
-        #expect(started.duration(to: .now) < .seconds(1.5))
+        #expect(started.duration(to: .now) < .milliseconds(100) + capSlack)
     }
+}
+
+/// When each recognition call started.
+private final class CallStarts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var starts: [ContinuousClock.Instant] = []
+    var all: [ContinuousClock.Instant] { lock.withLock { starts } }
+    func add() { lock.withLock { starts.append(.now) } }
+}
+
+@Test("a slow read that isn't stuck ends at the read's cap, and no Vision call starts after it")
+func slowReadKeepsTheCap() async throws {
+    let photo = try blankPhoto()
+    let starts = CallStarts()
+    // 150 ms a tile, finished even when cancelled: the nine panel tiles alone
+    // would take 1.35 s, and the panel's own cap is a minute.
+    let reader = KeypadReader(recognizer: { _, _ in
+        starts.add()
+        await Task.detached { try? await Task.sleep(for: .milliseconds(150)) }.value
+        return []
+    }, panelLimit: .seconds(60), readLimit: .milliseconds(400))
+    let started = ContinuousClock.now
+    await #expect(throws: KeypadReader.TimedOut.self) {
+        _ = try await reader.read(in: photo, panel: .fullFrame, adding: [])
+    }
+    #expect(started.duration(to: .now) < .milliseconds(400) + capSlack)
+
+    // Once the tile in flight is back, nothing more may have started. The 25 ms
+    // is for the step from the deadline check into the call, not another tile.
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(!starts.all.isEmpty)
+    #expect(starts.all.allSatisfy { started.duration(to: $0) < .milliseconds(425) }, "\(starts.all.map { started.duration(to: $0) })")
 }
 
 @Test("a recognition failure leaves the buttons exactly as they were")
@@ -928,7 +968,7 @@ func cancellingTheScan() async throws {
     let started = ContinuousClock.now
     task.cancel()
     await #expect(throws: SurfaceUnderstandingError.cancelled) { _ = try await task.value }
-    #expect(started.duration(to: .now) < .seconds(1.5))
+    #expect(started.duration(to: .now) < capSlack)
 }
 
 /// Counts recognition calls across the tasks that make them.
