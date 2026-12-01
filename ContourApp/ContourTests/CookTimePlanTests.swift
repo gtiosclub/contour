@@ -99,16 +99,51 @@ struct CookTimeTests {
         #expect(CookTime.parse(request)?.digits == "30")
     }
 
+    @Test("any one clear time types as minutes, then two digits of seconds", arguments: [
+        ("5 seconds", "5"), ("cook for five seconds", "5"), ("5 sec", "5"), ("Cook for 5 seconds.", "5"),
+        ("45 seconds", "45"), ("forty-five seconds", "45"), ("forty five seconds", "45"), ("twenty-five secs", "25"),
+        ("2 seconds", "2"), ("one second", "1"),
+        ("1 minute", "100"), ("a minute", "100"), ("Cook for a minute.", "100"), ("one minute", "100"),
+        ("1 minute 15 seconds", "115"), ("a minute and fifteen seconds", "115"), ("one minute forty five", "145"),
+        ("75 seconds", "115"), ("130 seconds", "210"), ("230 seconds", "350"),
+        ("3 minutes", "300"), ("10 minutes", "1000"), ("12 minutes", "1200"), ("22 minutes", "2200"),
+        ("twenty two minutes", "2200"), ("30 minutes", "3000"), ("90 minutes", "9000"), ("99 minutes 59 seconds", "9959"),
+        ("2 minutes and 30 seconds", "230"), ("two and a half minutes", "230"), ("2 minutes and a half", "230"),
+        ("2.5 minutes", "230"), ("0:05", "5"), ("1:45", "145"), ("cook for 1:45", "145"), ("10:00", "1000"),
+    ])
+    func anyTime(request: String, digits: String) {
+        #expect(CookTime.parse(request)?.digits == digits)
+    }
+
     @Test("no cook time we know, so no plan", arguments: [
         "", "start", "Start.", "press start please", "popcorn", "five", "cook", "time cook", "cook for", "next",
-        // Cut off, or a time that isn't on the list. Never the nearest one.
-        "Cook for a minute.", "a minute", "one minute", " and a half", "3 minutes", "10 minutes", "12 minutes",
-        "22 minutes", "twenty two minutes", "30 minutes", "90 minutes", "130 seconds", "230 seconds", "2 seconds",
-        "2 minutes and 30 seconds", "two and a half minutes", "2 or 3 minutes", "1 or 2 minutes", "an hour and a half",
-        "half an hour", "thirty seconds and two minutes", "2 minutes and a half",
+        // Cut off, two times, or a time that's out of range. Never the nearest one.
+        " and a half", "2 or 3 minutes", "1 or 2 minutes", "an hour and a half", "half an hour",
+        "thirty seconds and two minutes", "5 seconds then 2 minutes", "five seconds or ten seconds",
+        "0 seconds", "0:00", "100 minutes", "6000 seconds", "12345 seconds", "99 minutes 60 seconds", "1:60", "100:00",
+        "1.3 minutes",
+        // A number with no unit: 5 seconds or 5 minutes?
+        "cook for 5", "5", "cook for 45", "cook for 90", "90",
     ])
     func noCookTime(request: String) {
         #expect(CookTime.parse(request) == nil)
+    }
+
+    @Test("it says the time back plainly", arguments: [
+        ("5 seconds", "5 seconds"), ("one second", "1 second"), ("forty-five seconds", "45 seconds"),
+        ("a minute", "1 minute"), ("2 minutes", "2 minutes"), ("75 seconds", "1 minute 15 seconds"),
+        ("90 seconds", "minute and a half"), ("10 minutes", "10 minutes"), ("2 minutes 1 second", "2 minutes 1 second"),
+    ])
+    func spoken(request: String, spoken: String) {
+        #expect(CookTime.parse(request)?.spoken == spoken)
+    }
+
+    @Test("what it says back is heard as the same time")
+    func spokenRoundTrips() {
+        for seconds in Array(1...130) + [599, 600, 601, 3599, 5940, 5999] {
+            let time = CookTime(seconds: seconds)
+            #expect(time != nil && time.flatMap { CookTime.parse($0.spoken) } == time, "\(seconds) s")
+        }
     }
 
     @Test("a sentence that means another key isn't a cook time", arguments: [
@@ -131,6 +166,8 @@ struct CookTimePlanTests {
         ("90 seconds", ["Time Cook", "1", "3", "0", "Start"]),
         ("2 minutes", ["Time Cook", "2", "0", "0", "Start"]),
         ("30 seconds", ["Time Cook", "3", "0", "Start"]),
+        ("5 seconds", ["Time Cook", "5", "Start"]),
+        ("1 minute 15 seconds", ["Time Cook", "1", "1", "5", "Start"]),
     ])
     func onMicrowave01(request: String, names: [String]) throws {
         let plan = try plan(request)
@@ -259,7 +296,7 @@ struct CookTimePlanTests {
     func missingKeysAgreeWithPlans(panel: SurfaceMap) {
         // With the presenter's switch off, and on.
         for numbersFirst in [false, true] {
-            let plans = CookTime.known.map { CookTimePlan.make(for: $0.spoken, in: panel, numbersFirst: numbersFirst) }
+            let plans = CookTime.checkedAtScan.map { CookTimePlan.make(for: $0.spoken, in: panel, numbersFirst: numbersFirst) }
             let allPlan = plans.allSatisfy { if case .plan = $0 { true } else { false } }
             #expect(CookTimePlan.missingKeys(in: panel, numbersFirst: numbersFirst).isEmpty == allPlan)
         }
@@ -282,6 +319,9 @@ struct NumbersFirstTests {
         ("90 seconds", ["1", "3", "0", "Start"]),
         ("2 minutes", ["2", "0", "0", "Start"]),
         ("30 seconds", ["3", "0", "Start"]),
+        ("5 seconds", ["5", "Start"]),
+        ("forty-five seconds", ["4", "5", "Start"]),
+        ("10 minutes", ["1", "0", "0", "0", "Start"]),
     ])
     func onNewPanel(request: String, names: [String]) throws {
         let plan = try plan(request, on: newPanel)
@@ -293,6 +333,8 @@ struct NumbersFirstTests {
     @Test("what it says up front, and the steps, have no Time Cook in them")
     func saysTheKeys() throws {
         #expect(try plan("2 minutes", on: newPanel).say == "2 minutes: 2, 0, 0, Start.")
+        #expect(try plan("5 seconds", on: newPanel).say == "5 seconds: 5, Start.")
+        #expect(try plan("75 seconds", on: newPanel).say == "1 minute 15 seconds: 1, 1, 5, Start.")
         let plan = try plan("cook for a minute and a half", on: newPanel)
         #expect(plan.say == "Minute and a half: 1, 3, 0, Start.")
         #expect(plan.progress(at: 0) == "Step 1 of 4: 1")
@@ -360,6 +402,10 @@ struct NumbersFirstTests {
     func missingKey() throws {
         let panel = map(newPanelKeys.filter { $0 != "3" } + ["Sound"])
         #expect(try missing("90 seconds", on: panel) == "I can't find 3. Scan again.")
+        // Only the time asked for: a panel that's Ready for 1:30 can still be missing the 5.
+        let noFive = map(newPanelKeys.filter { $0 != "5" } + ["Sound"])
+        #expect(CookTimePlan.canGuideACookTime(on: noFive))
+        #expect(try missing("5 seconds", on: noFive) == "I can't find 5. Scan again.")
         // Missing more than Time Cook on a panel that shows nothing: a rescan can still help.
         #expect(try missing("30 seconds", on: map(["3"])) == CookTimePlan.noClearKey(for: ["Time Cook", "0", "Start"]))
     }
