@@ -1220,7 +1220,7 @@ private struct GuidanceTargetOverlay: View {
 
     var body: some View {
         Canvas { context, size in
-            let corners = marker.corners.map {
+            let points = marker.outline.map {
                 CGPoint(x: imageRect.minX + $0.x * imageRect.width,
                         y: imageRect.minY + $0.y * imageRect.height)
             }
@@ -1235,7 +1235,10 @@ private struct GuidanceTargetOverlay: View {
                     context.fill(center, with: .color(.white))
                 }
             }
-            let outline = roundedOutline(corners)
+            let outline = Path { path in
+                path.addLines(points)
+                path.closeSubpath()
+            }
             let bounds = outline.boundingRect
             guard bounds.intersects(CGRect(origin: .zero, size: size)) else { return }
 
@@ -1264,31 +1267,6 @@ private struct GuidanceTargetOverlay: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-
-    private func roundedOutline(_ corners: [CGPoint]) -> Path {
-        // Round the projected corners on screen so the outline still follows perspective.
-        func cutback(_ corner: CGPoint, toward neighbor: CGPoint) -> CGPoint {
-            let dx = neighbor.x - corner.x
-            let dy = neighbor.y - corner.y
-            let length = hypot(dx, dy)
-            guard length > 0 else { return corner }
-            let fraction = min(0.25, 7 / length)
-            return CGPoint(x: corner.x + dx * fraction, y: corner.y + dy * fraction)
-        }
-
-        return Path { path in
-            for (index, corner) in corners.enumerated() {
-                let previous = corners[(index + corners.count - 1) % corners.count]
-                let next = corners[(index + 1) % corners.count]
-                let start = cutback(corner, toward: previous)
-                let end = cutback(corner, toward: next)
-                if index == 0 { path.move(to: start) }
-                else { path.addLine(to: start) }
-                path.addQuadCurve(to: end, control: corner)
-            }
-            path.closeSubpath()
-        }
     }
 }
 

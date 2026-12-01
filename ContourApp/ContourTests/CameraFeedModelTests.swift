@@ -52,8 +52,10 @@ struct CameraFeedModelTests {
         #expect(target.marker.title == "Start")
         let unlabelled = SurfaceMap.Button(label: nil, bounds: bounds, confidence: 1)
         #expect(GuidanceTargetFrame(sample: sample, target: unlabelled, sessionID: 42)?.marker.title == "Unlabelled button")
-        let corner = try #require(target.marker.corners.first)
-        #expect(abs(corner.x - 0.35) < 0.0001 && abs(corner.y - 0.35) < 0.0001)
+        let right = try #require(target.marker.outline.first)
+        #expect(abs(right.x - 0.554) < 0.0001 && abs(right.y - 0.425) < 0.0001)
+        let top = try #require(target.marker.outline.map(\.y).min())
+        #expect(abs(top - 0.401) < 0.0001)
         let lost = LiveTrackingSample(cameraFrame: trackedFrame, frame: .lost(at: trackedFrame.timestamp))
         #expect(GuidanceTargetFrame(sample: lost, target: button, sessionID: 42) == nil)
 

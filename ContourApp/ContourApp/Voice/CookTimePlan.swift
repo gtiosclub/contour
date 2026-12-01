@@ -184,20 +184,19 @@ nonisolated struct CookTimePlan: Equatable {
     /// 1. Time and Cook on one label: the panel has Time Cook. One clear key
     ///    is pressed first; a label like "Time Cook TART", or two of them, gets
     ///    "I can't find Time Cook. Scan again." from the plan.
-    /// 2. A key only the Magic Chef has, like Kitchen Timer or Add 30 Sec: it has
-    ///    Time Cook too and the scan missed it, so the same. This beats the switch.
-    /// 3. A key only the Demo Day microwave has (Sound, Leftovers), or its "Hold
-    ///    for Express Cook" line: numbers first. So does `numbersFirst`, the
-    ///    presenter's switch in Developer tools.
-    /// 4. Otherwise no plan types a time. A Magic Chef scan that missed Time Cook
-    ///    and all of its own keys lands here, and nothing is pressed from idle.
+    /// 2. An explicit numbers-first override allows digits followed by Start.
+    /// 3. In automatic mode, labels like Kitchen Timer and Add 30 Sec suggest
+    ///    that the scan missed Time Cook. Labels such as Sound suggest numbers first.
+    /// 4. With no clues, nil allows the numbers-first fallback and false disables it.
     ///
     /// Express Cook alone counts for nothing either way: both panels print it.
-    static func entry(on map: SurfaceMap, numbersFirst: Bool = false) -> Entry {
+    static func entry(on map: SurfaceMap, numbersFirst: Bool? = false) -> Entry {
         let labels = map.buttons.compactMap(\.label)
-        if labels.contains(where: hasTimeCookWords) || labels.contains(where: isMagicChefOnly) { return .timeCook }
+        if labels.contains(where: hasTimeCookWords) { return .timeCook }
+        if numbersFirst == true { return .numbersFirst(because: "switch") }
+        if labels.contains(where: isMagicChefOnly) { return .timeCook }
         if let label = labels.first(where: showsNumbersFirst) { return .numbersFirst(because: label) }
-        return numbersFirst ? .numbersFirst(because: "switch") : .noTimeCook
+        return numbersFirst == nil ? .numbersFirst(because: "fallback") : .noTimeCook
     }
 
     /// The plan for `request` on `map`. `nil` if it has no cook time, so it can
@@ -206,7 +205,7 @@ nonisolated struct CookTimePlan: Equatable {
     /// The keys depend on `entry(on:numbersFirst:)`. On a panel with Express Cook,
     /// like the demo Magic Chef, a number pressed first can start cooking, so Time
     /// Cook is first there, and without one clear Time Cook key there's no plan.
-    static func make(for request: String, in map: SurfaceMap, numbersFirst: Bool = false) -> Outcome? {
+    static func make(for request: String, in map: SurfaceMap, numbersFirst: Bool? = false) -> Outcome? {
         guard let time = CookTime.parse(request) else { return nil }
         let entry = Self.entry(on: map, numbersFirst: numbersFirst)
         let names = (entry.needsTimeCook ? ["Time Cook"] : []) + time.digits.map(String.init) + ["Start"]
@@ -240,7 +239,7 @@ nonisolated struct CookTimePlan: Equatable {
     /// The keys in `cookTimeKeys` that `map` has no one clear key for, leaving out
     /// Time Cook where the panel types numbers first. Empty means every cook time
     /// a scan checks for can be guided on it.
-    static func missingKeys(in map: SurfaceMap, numbersFirst: Bool = false) -> [String] {
+    static func missingKeys(in map: SurfaceMap, numbersFirst: Bool? = false) -> [String] {
         let needed = entry(on: map, numbersFirst: numbersFirst).needsTimeCook
             ? cookTimeKeys : cookTimeKeys.filter { $0 != "Time Cook" }
         return needed.filter { key(named: $0, in: map) == nil }
@@ -249,7 +248,7 @@ nonisolated struct CookTimePlan: Equatable {
     /// Whether `map` has one clear key for every step of a minute and a half,
     /// the demo's cook time. A missing 2 (only 2:00 needs it) isn't a reason to
     /// scan again; a missing 1 is, even though 0:30 could still be guided.
-    static func canGuideACookTime(on map: SurfaceMap, numbersFirst: Bool = false) -> Bool {
+    static func canGuideACookTime(on map: SurfaceMap, numbersFirst: Bool? = false) -> Bool {
         let missing = missingKeys(in: map, numbersFirst: numbersFirst)
         return !(["Time Cook", "Start", "1", "3", "0"]).contains(where: missing.contains)
     }
@@ -309,6 +308,8 @@ nonisolated struct CookTimePlan: Equatable {
 extension CookTimePlan {
     /// Where Developer tools keeps the presenter's "Panel has no Time Cook" switch.
     static let numbersFirstKey = "panelHasNoTimeCook"
+    static let numbersFirstOverrideKey = "overrideCookKeyDetection"
+    static let numbersFirstOverrideDefault = true
 }
 #endif
 

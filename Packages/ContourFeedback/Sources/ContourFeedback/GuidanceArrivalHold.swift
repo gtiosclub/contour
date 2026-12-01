@@ -15,6 +15,7 @@ public struct GuidanceArrivalHold: Sendable {
     /// The last frame that saw the finger on the target.
     private var seen: ContinuousClock.Instant?
     private var previous: ContinuousClock.Instant?
+    private var wasPaused = false
     private var completed = false
 
     public init() {}
@@ -24,10 +25,22 @@ public struct GuidanceArrivalHold: Sendable {
     /// Only a frame that sees the finger on the target can complete the hold, and
     /// seeing it anywhere else, or losing the panel, starts the hold over. A frame
     /// that missed the fingertip keeps a pending hold, and what it plays, going.
-    public mutating func update(_ input: GuidanceState, at now: ContinuousClock.Instant) -> GuidanceState {
+    public mutating func update(_ input: GuidanceState, at now: ContinuousClock.Instant,
+                                pausesDwell: Bool = false) -> GuidanceState {
         if let previous, now <= previous { reset() }
         if let seen, seen.duration(to: now) >= Self.maximumDropout { reset() }
+        if (pausesDwell || wasPaused), let began, let previous {
+            self.began = began.advanced(by: previous.duration(to: now))
+        }
         previous = now
+        wasPaused = pausesDwell
+        if pausesDwell {
+            guard began != nil else { return input }
+            // A sample in the edge band keeps the cue fresh. A missed sample
+            // cannot extend the tracking timeout.
+            if input.vector != nil { seen = now }
+            return GuidanceState(timestamp: input.timestamp, vector: .onTarget)
+        }
         if input.vector == nil, input.outcome == nil {
             guard began != nil else { return input }
             return GuidanceState(timestamp: input.timestamp, vector: .onTarget,

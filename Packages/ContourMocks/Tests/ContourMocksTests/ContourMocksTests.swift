@@ -194,7 +194,7 @@ struct MockFeedbackTests {
         #expect(MockGuidance.state(for: frame(at: center), target: target).outcome == .arrived)
     }
 
-    @Test("the oval is 45% of each side, on each axis separately")
+    @Test("arrival requires a tighter inner oval and keeps a small exit buffer")
     func ovalFollowsTheKey() {
         // The 0 key on hand-labelled microwave-01.jpg.
         let zero = key(x: 0.405, y: 0.835, width: 0.2, height: 0.065)
@@ -203,10 +203,14 @@ struct MockFeedbackTests {
             MockGuidance.state(for: frame(at: center.offset(by: PanelVector(dx: dx, dy: dy))), target: zero)
                 .outcome == .arrived
         }
-        #expect(arrived(0.089, 0))
-        #expect(!arrived(0.091, 0))
-        #expect(arrived(0, 0.029))
-        #expect(!arrived(0, 0.03))
+        #expect(arrived(0.063, 0))
+        #expect(!arrived(0.067, 0))
+        #expect(arrived(0, 0.020))
+        #expect(!arrived(0, 0.022))
+        let insideBuffer = center.offset(by: PanelVector(dx: 0.070, dy: 0))
+        let beyondBuffer = center.offset(by: PanelVector(dx: 0.074, dy: 0))
+        #expect(MockGuidance.isInArrivalZone(insideBuffer, of: zero, scale: MockGuidance.ArrivalTuning.exitScale))
+        #expect(!MockGuidance.isInArrivalZone(beyondBuffer, of: zero, scale: MockGuidance.ArrivalTuning.exitScale))
         // Inside on each axis alone, but outside together: an oval, not a box.
         #expect(!arrived(0.08, 0.026))
     }
@@ -229,7 +233,7 @@ struct MockFeedbackTests {
         let thin = MockGuidance.arrivalZone(for: key(x: 0, y: 0, width: 0.01, height: 0.01))
         #expect(thin.x == 0.015 && thin.y == 0.015)
         let huge = MockGuidance.arrivalZone(for: key(x: 0, y: 0, width: 0.9, height: 0.5))
-        #expect(huge.x == 0.12 && huge.y == 0.05)
+        #expect(huge.x == 0.09 && huge.y == 0.04)
     }
 
     @Test("off the oval, guidance still has a direction, and no fingertip has none")
@@ -284,22 +288,22 @@ struct MockFeedbackTests {
         let start = SurfaceMap.Button(label: "Start", bounds: PanelRect(x: 0.616, y: 0.746, width: 0.25, height: 0.06),
                                       confidence: 1)
         let center = start.bounds.center
-        // The oval's half-sizes are 0.1125 by 0.027.
-        for (dx, dy, arrives) in [(0.11, 0.0, true), (0.0, 0.026, true), (0.115, 0.0, false), (0.0, 0.028, false)] {
+        // The oval's half-sizes are 0.08 by 0.0192.
+        for (dx, dy, arrives) in [(0.079, 0.0, true), (0.0, 0.018, true), (0.081, 0.0, false), (0.0, 0.020, false)] {
             let state = MockGuidance.state(for: frame(at: center.offset(by: PanelVector(dx: dx, dy: dy))),
                                            target: start, panelAspect: 3.38)
             #expect((state.outcome == .arrived) == arrives, "dx \(dx) dy \(dy)")
         }
     }
 
-    /// Start's oval is 0.1125 by 0.027. Inside its row band but beside the oval the
+    /// Inside Start's row band but beside the oval the
     /// route runs straight left, and inside its column band straight down, so the
     /// turn comes at the oval's edge instead of in the dead zone, which the aspect
     /// shrinks to under a millimetre. In both bands, the farther axis is finished.
     @Test("on a tall strip, inside the key's row or column the route runs straight", arguments: [
-        (PanelPoint(x: 0.95, y: 0.79), PanelVector(dx: -1, dy: 0)),
-        (PanelPoint(x: 0.84, y: 0.70), PanelVector(dx: 0, dy: 1)),
-        (PanelPoint(x: 0.651, y: 0.756), PanelVector(dx: 1, dy: 0)),
+        (PanelPoint(x: 0.95, y: 0.792), PanelVector(dx: -1, dy: 0)),
+        (PanelPoint(x: 0.815, y: 0.70), PanelVector(dx: 0, dy: 1)),
+        (PanelPoint(x: 0.651, y: 0.764), PanelVector(dx: 1, dy: 0)),
     ])
     func tallStripRunsStraightInBand(fingertip: PanelPoint, expected: PanelVector) throws {
         let start = SurfaceMap.Button(label: "Start", bounds: PanelRect(x: 0.616, y: 0.746, width: 0.25, height: 0.06),

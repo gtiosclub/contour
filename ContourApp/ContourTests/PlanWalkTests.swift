@@ -65,9 +65,11 @@ private final class FingerOnTheKey: TrackingSource, @unchecked Sendable {
 private struct NoFingertipEver: TrackingSource {
     func frames() -> AsyncStream<TrackingFrame> {
         AsyncStream { continuation in
-            continuation.yield(TrackingFrame(timestamp: Date(), fingertip: nil,
-                panel: PanelPose(column0: SIMD4(1,0,0,0), column1: SIMD4(0,1,0,0),
-                    column2: SIMD4(0,0,1,0), column3: SIMD4(0,0,0,1), confidence: 1), trackingQuality: .degraded))
+            for _ in 0..<4 {
+                continuation.yield(TrackingFrame(timestamp: Date(), fingertip: nil,
+                    panel: PanelPose(column0: SIMD4(1,0,0,0), column1: SIMD4(0,1,0,0),
+                        column2: SIMD4(0,0,1,0), column3: SIMD4(0,0,0,1), confidence: 1), trackingQuality: .degraded))
+            }
         }
     }
 }
@@ -207,7 +209,7 @@ struct PlanWalkTests {
     private func scanned(say: String = "cook for a minute and a half", map: SurfaceMap = panel(),
                          tracking: (any TrackingSource)? = nil, speaker: FakeSpeaker,
                          next: @escaping @MainActor () async throws -> Bool = { true },
-                         reminderDelay: Duration = .seconds(60), numbersFirst: Bool = false)
+                         reminderDelay: Duration = .seconds(60), numbersFirst: Bool? = false)
         async -> (model: CameraLaunchModel, finger: FingerOnTheKey) {
         // The finger follows the plan: whichever key the model is on right now.
         var read: (() -> PanelPoint?)?
@@ -679,17 +681,17 @@ struct PlanWalkTests {
         await model.waitForWork()
     }
 
-    @Test("The presenter's switch types numbers first on a panel that shows nothing, but not past a Magic Chef key")
+    @Test("The override guides digits and Start when the scan reads Magic Chef labels")
     func numbersFirstSwitch() async {
         let speaker = FakeSpeaker()
-        let (model, finger) = await scanned(map: newPanel(sign: nil), speaker: speaker, numbersFirst: true)
+        let (model, finger) = await scanned(map: panel(timeCook: false), speaker: speaker, numbersFirst: true)
         model.sayAButton()
         await model.waitForWork()
         #expect(speaker.spoken.first == "Minute and a half: 1, 3, 0, Start.")
         #expect(finger.streamCount == 4)
 
         let refused = FakeSpeaker()
-        let (magicChef, untouched) = await scanned(map: panel(timeCook: false), speaker: refused, numbersFirst: true)
+        let (magicChef, untouched) = await scanned(map: panel(timeCook: false), speaker: refused, numbersFirst: nil)
         magicChef.sayAButton()
         await magicChef.waitForWork()
         #expect(untouched.streamCount == 0)
@@ -784,7 +786,7 @@ struct PlanWalkTests {
         let (model, _) = await scanned(tracking: frames, speaker: speaker, reminderDelay: .milliseconds(50))
         model.sayAButton()
         await until { model.guiding }
-        frames.send(fingertip: nil)
+        for _ in 0..<4 { frames.send(fingertip: nil) }
         let finger = CameraLaunchModel.reminder(for: "No fingertip seen.", inPlan: true, again: false)
         await until { speaker.isHolding && speaker.spoken.last == finger }
         let stops = speaker.stops

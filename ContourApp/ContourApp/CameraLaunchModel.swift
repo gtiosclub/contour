@@ -62,10 +62,9 @@ final class CameraLaunchModel {
     private let speaker: any PlanSpeaking
     private let voiceOverRunning: @MainActor () -> Bool
     private let warmingUp: @MainActor () -> Bool
-    /// The presenter's switch in Developer tools: this panel has no Time Cook key
-    /// and a tap on a number doesn't cook, so cook times type the numbers first.
-    /// Read each time it's needed, so flipping it counts from the next request.
-    let numbersFirst: @MainActor () -> Bool
+    /// Cook entry preference, read again for every scan or request. Nil uses
+    /// automatic detection with a numbers-first fallback.
+    let numbersFirst: @MainActor () -> Bool?
     /// How long guidance can go without a direction to give before the user is
     /// told what's missing. Each reminder after that waits half as long again.
     private let reminderDelay: Duration
@@ -86,7 +85,7 @@ final class CameraLaunchModel {
          openAI: OpenAIPlans? = nil,
          voiceOverRunning: @escaping @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning },
          warmingUp: @escaping @MainActor () -> Bool = { LabelReader.isWarmingUp },
-         numbersFirst: @escaping @MainActor () -> Bool = { false },
+         numbersFirst: @escaping @MainActor () -> Bool? = { false },
          reminderDelay: Duration = .seconds(4)) {
         self.camera = camera
         self.pipeline = pipeline
@@ -178,7 +177,7 @@ final class CameraLaunchModel {
     /// really have no number keys, so the advice has to hold for those too. While
     /// the text model is still loading, a scan gets no digit keys wherever the
     /// phone is, so then it says to wait.
-    nonisolated static func readyStatus(for map: SurfaceMap, warmingUp: Bool = false, numbersFirst: Bool = false) -> String {
+    nonisolated static func readyStatus(for map: SurfaceMap, warmingUp: Bool = false, numbersFirst: Bool? = false) -> String {
         guard !CookTimePlan.canGuideACookTime(on: map, numbersFirst: numbersFirst) else { return readyLine }
         if warmingUp { return "Almost ready. Scan again in a moment." }
         return "Missing \(spoken(CookTimePlan.missingKeys(in: map, numbersFirst: numbersFirst))). Scan again."

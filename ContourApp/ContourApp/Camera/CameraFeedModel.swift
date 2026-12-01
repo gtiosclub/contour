@@ -1,4 +1,5 @@
 import ContourCore
+import ContourMocks
 import CoreGraphics
 import Foundation
 import Observation
@@ -8,7 +9,7 @@ import Tracking
 struct GuidanceTargetFrame {
     struct Marker {
         let sessionID: UInt64
-        let corners: [ImagePoint]
+        let outline: [ImagePoint]
         let fingertip: ImagePoint?
         let title: String
     }
@@ -21,20 +22,22 @@ struct GuidanceTargetFrame {
         guard sample.frame.trackingQuality != .lost, let quad = sample.panelQuad,
               bounds.width > 0, bounds.height > 0,
               let projection = try? PanelHomography(quad: quad) else { return nil }
-        let panelCorners = [
-            bounds.origin,
-            PanelPoint(x: bounds.maxX, y: bounds.minY),
-            PanelPoint(x: bounds.maxX, y: bounds.maxY),
-            PanelPoint(x: bounds.minX, y: bounds.maxY),
-        ]
-        let corners = panelCorners.compactMap { projection.imagePoint(for: $0) }
-        guard corners.count == 4, corners.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
+        let zone = MockGuidance.arrivalZone(for: target)
+        let center = bounds.center
+        let pointCount = 24
+        let outline = (0..<pointCount).compactMap { index in
+            let angle = 2 * Double.pi * Double(index) / Double(pointCount)
+            return projection.imagePoint(for: PanelPoint(x: center.x + zone.x * cos(angle),
+                                                         y: center.y + zone.y * sin(angle)))
+        }
+        guard outline.count == pointCount,
+              outline.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
         cameraFrame = sample.cameraFrame
         let name = target.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let fingertip = sample.imageFingertip.flatMap { point in
             (0...1).contains(point.x) && (0...1).contains(point.y) ? point : nil
         }
-        marker = Marker(sessionID: sessionID, corners: corners, fingertip: fingertip,
+        marker = Marker(sessionID: sessionID, outline: outline, fingertip: fingertip,
                         title: name.isEmpty ? "Unlabelled button" : name)
     }
 }
