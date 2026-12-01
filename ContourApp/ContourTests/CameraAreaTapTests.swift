@@ -13,9 +13,9 @@ import Testing
 struct CameraAreaTapTests {
 
     private func action(available: Bool = true, scanning: Bool = false, scanned: Bool = false,
-                        listening: Bool = false, busy: Bool = false) -> CameraAreaTap {
+                        listening: Bool = false, busy: Bool = false, inPlan: Bool = false) -> CameraAreaTap {
         CameraAreaTap.action(available: available, scanning: scanning, scanned: scanned,
-                             listening: listening, busy: busy)
+                             listening: listening, busy: busy, inPlan: inPlan)
     }
 
     @Test("The first tap scans, and a tap after a failed scan scans again")
@@ -33,6 +33,13 @@ struct CameraAreaTapTests {
     func listensOnceScanned() {
         #expect(action(scanned: true) == .listen)
         #expect(action(scanned: true, listening: true, busy: true) == .listen)
+    }
+
+    @Test("Guiding to one key, a tap opens the mic; in a plan, even while it listens for next, a tap does nothing")
+    func plansAreLeftAlone() {
+        #expect(action(scanned: true) == .listen)
+        #expect(action(scanned: true, listening: true, busy: true, inPlan: true) == .none)
+        #expect(action(scanned: true, inPlan: true) == .none)
     }
 
     @Test("Working on a request, a tap does nothing")

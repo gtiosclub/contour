@@ -173,7 +173,7 @@ struct LiveCameraView: View {
         CameraAreaTap.action(available: didLaunch && experience.ready && !canRetryCamera,
                              scanning: experience.scanning || (scanWasInFlight && experience.busy),
                              scanned: experience.hasSelectionContent, listening: experience.listening,
-                             busy: experience.busy)
+                             busy: experience.busy, inPlan: experience.plan != nil)
     }
 
     private func tapCameraArea() {
@@ -187,19 +187,18 @@ struct LiveCameraView: View {
     }
 
     /// The open camera area as one invisible button, so the Scan and mic buttons
-    /// needn't be found. VoiceOver finds it anywhere in that area too.
+    /// needn't be found. Hidden from VoiceOver: it would vanish under VoiceOver's
+    /// focus as soon as its own action started, and VoiceOver already has the main
+    /// button and the two-finger double-tap.
     private func cameraArea(height: CGFloat) -> some View {
-        let action = cameraAreaTap
-        return Button(action: tapCameraArea) {
+        Button(action: tapCameraArea) {
             Color.clear
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(action == .scan ? "Scan the panel" : primaryAction.title)
-        .accessibilityHint(primaryAction.hint)
-        .accessibilityHidden(action == .none || height < 1)
+        .accessibilityHidden(true)
     }
 
     private var orderedButtons: [SurfaceMap.Button] {
