@@ -35,11 +35,13 @@ struct GuidanceAspectTests {
         #expect(ContourPipeline.panelAspect(of: try reference(width: 100, height: 340, quad: collapsed)) == 1)
     }
 
-    /// Neel's Demo Day report: with the finger above and a bit right of Start, it
-    /// said left to the middle column first, then down, then right. The scanned
-    /// strip is 260 by 879 pixels, so down is the bigger move by far.
-    @Test("above and a bit right of Start on the Demo Day strip, guidance says down")
-    func demoDayStripSaysDown() async throws {
+    /// The straighter route is off by default until it's tuned, so guidance on the
+    /// Demo Day strip is exactly what it was: in square panel units, the finger
+    /// above and a bit right of Start is told sideways first. MockGuidance's own
+    /// tests cover the route with the aspect applied.
+    @Test("with the straighter route off by default, guidance on the Demo Day strip is unchanged")
+    func demoDayStripUnchangedByDefault() async throws {
+        #expect(UserDefaults.standard.object(forKey: ContourPipeline.straighterRouteKey) == nil)
         let start = SurfaceMap.Button(label: "Start", bounds: PanelRect(x: 0.616, y: 0.746, width: 0.25, height: 0.06),
                                       confidence: 1)
         let frames = (0..<4).map { _ in
@@ -55,8 +57,8 @@ struct GuidanceAspectTests {
         await pipeline.replaceReference(with: try reference(width: 260, height: 879, buttons: [start]))
         await pipeline.guide(to: start)
         let first = try #require(await engine.received.compactMap(\.vector).first)
-        #expect(abs(first.direction.dy) > abs(first.direction.dx))
-        #expect(first.direction.dy > 0)
+        #expect(abs(first.direction.dx) > abs(first.direction.dy))
+        #expect(first.direction.dx < 0)
     }
 }
 

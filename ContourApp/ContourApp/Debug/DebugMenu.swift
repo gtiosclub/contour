@@ -10,7 +10,7 @@ struct DebugMenu: View {
     @State private var savedTraces = 0
     @State private var confirmingDelete = false
     @AppStorage(CookTimePlan.numbersFirstKey) private var numbersFirst = true
-    @AppStorage(ContourPipeline.straighterRouteKey) private var straighterRoute = true
+    @AppStorage(ContourPipeline.straighterRouteKey) private var straighterRoute = false
 
     var body: some View {
         ScrollView {
@@ -51,7 +51,7 @@ struct DebugMenu: View {
                         .foregroundStyle(.secondary)
                     Toggle("Straighter route", isOn: $straighterRoute)
                         .frame(minHeight: 44)
-                    Text("Picks left, right, up or down by the panel's real shape, so a key below the finger gets Move down first. Off goes back to treating the panel as a square.")
+                    Text("Experimental, off by default. Picks left, right, up or down by the panel's real shape, so a key below the finger gets Move down first. A finger starting beside the key can bounce up and down before it turns.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

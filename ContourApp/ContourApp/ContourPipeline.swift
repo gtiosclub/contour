@@ -448,11 +448,12 @@ final class ContourPipeline {
         // Said in place of "Guidance paused." It keeps the first direction seen
         // until the panel is back in view.
         var panelLossWarning: String?
-        // Developer tools can turn the straighter route off, back to square panel units.
+        // Off by default until it's tuned: a finger starting beside the key can
+        // bounce up and down before it turns. Developer tools can turn it on.
         #if DEBUG
-        let straighter = UserDefaults.standard.object(forKey: Self.straighterRouteKey) as? Bool ?? true
+        let straighter = UserDefaults.standard.object(forKey: Self.straighterRouteKey) as? Bool ?? false
         #else
-        let straighter = true
+        let straighter = false
         #endif
         let aspect = straighter ? Self.panelAspect(of: panelReference) : 1
         DebugTrace.log("guide.aspect", ["aspect": String(format: "%.2f", aspect), "straighter": String(straighter)])
@@ -614,13 +615,13 @@ final class ContourPipeline {
                                   timestamp: frame.timestamp, arrivalRadius: 0, panelAspect: panelAspect)
     }
 
+    nonisolated static let straighterRouteKey = "straighterRoute"
+
     /// The scanned panel's height over its width, measured on the reference
     /// photo's quad in upright pixels. Panel space stretches both axes to 0...1,
     /// and the Demo Day keypad strip is over 3 times taller than wide, so
     /// guidance needs this to pick "left" or "down" by the hand's real path.
     /// 1 when there's no panel or the quad is degenerate.
-    nonisolated static let straighterRouteKey = "straighterRoute"
-
     nonisolated static func panelAspect(of reference: PanelReference?) -> Double {
         guard let reference else { return 1 }
         let size = reference.photo.pixelSize
