@@ -465,8 +465,11 @@ struct CameraLaunchTests {
         // A rescan may still read Sound, so it says to scan again.
         #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys)) == "Missing Time Cook. Scan again.")
         #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys), numbersFirst: true) == "Ready.")
-        #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys + ["Sound", "Kitchen Timer"]), numbersFirst: true)
+        // Automatic mode: a Magic Chef key means the scan missed Time Cook. The override goes past it.
+        #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys + ["Sound", "Kitchen Timer"]), numbersFirst: nil)
                 == "Missing Time Cook. Scan again.")
+        #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys + ["Sound", "Kitchen Timer"]), numbersFirst: true)
+                == "Ready.")
         #expect(CameraLaunchModel.readyStatus(for: keys(newPanelKeys.filter { $0 != "Start" } + ["Leftovers"]))
                 == "Missing Start. Scan again.")
     }
