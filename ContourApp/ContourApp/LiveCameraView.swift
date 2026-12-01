@@ -52,6 +52,7 @@ struct LiveCameraView: View {
     @State private var cameraLaunchUnavailable = false
     @State private var restartingCamera = false
     @State private var headerBounds: CGRect = .zero
+    @State private var trayTop: CGFloat = 0
     @State private var displayedButtons: [SurfaceMap.Button] = []
     @State private var displayedReferenceID: UUID?
     @State private var scanWasInFlight = false
@@ -166,6 +167,39 @@ struct LiveCameraView: View {
         else if !experience.ready { return }
         else if !experience.hasSelectionContent { scanPanel() }
         else { experience.sayAButton() }
+    }
+
+    private var cameraAreaTap: CameraAreaTap {
+        CameraAreaTap.action(available: didLaunch && experience.ready && !canRetryCamera,
+                             scanning: experience.scanning || (scanWasInFlight && experience.busy),
+                             scanned: experience.hasSelectionContent, listening: experience.listening,
+                             busy: experience.busy)
+    }
+
+    private func tapCameraArea() {
+        let action = cameraAreaTap
+        DebugTrace.log("ui.areaTap", ["action": action.rawValue])
+        switch action {
+        case .scan: scanPanel()
+        case .listen: performPrimaryAction()
+        case .none: break
+        }
+    }
+
+    /// The open camera area as one invisible button, so the Scan and mic buttons
+    /// needn't be found. VoiceOver finds it anywhere in that area too.
+    private func cameraArea(height: CGFloat) -> some View {
+        let action = cameraAreaTap
+        return Button(action: tapCameraArea) {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(action == .scan ? "Scan the panel" : primaryAction.title)
+        .accessibilityHint(primaryAction.hint)
+        .accessibilityHidden(action == .none || height < 1)
     }
 
     private var orderedButtons: [SurfaceMap.Button] {
@@ -302,6 +336,9 @@ struct LiveCameraView: View {
             ZStack(alignment: .top) {
                 cameraHeader
                     .frame(maxWidth: .infinity)
+                // Only between the status and the tray, so their gaps keep doing nothing.
+                cameraArea(height: max(0, trayTop - headerBounds.maxY))
+                    .padding(.top, headerBounds.maxY)
                 bottomControls(in: geo)
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -393,6 +430,9 @@ struct LiveCameraView: View {
         }
         .padding(.bottom, bottomPadding)
         .frame(width: width)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.frame(in: .named("launch-controls-layout")).minY
+        } action: { trayTop = $0 }
         .background {
             panelShape
                 .fill(ContourScreenStyle.background.opacity(0.94))
