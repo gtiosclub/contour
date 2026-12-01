@@ -28,7 +28,7 @@ struct GuidanceTrackingSettings: Hashable, Sendable {
     var method: PanelTrackingMethod
     var options: FeatureTrackingOptions
 
-    init(method: PanelTrackingMethod = .hybrid,
+    init(method: PanelTrackingMethod = .magsacHybrid,
          options: FeatureTrackingOptions = FeatureTrackingOptions()) {
         self.method = method
         self.options = options

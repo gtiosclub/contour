@@ -144,7 +144,7 @@ final class ContourPipeline {
     /// Everything real, on `camera`: Surface Understanding reads the panel,
     /// Tracking follows it and the fingertip, and guidance vibrates.
     static func live(camera: CameraService) -> ContourPipeline {
-        let method: PanelTrackingMethod = camera.usesWorldTracking ? .hybrid : .features
+        let method: PanelTrackingMethod = camera.usesWorldTracking ? .magsacHybrid : .features
         let options = FeatureTrackingOptions()
         // The live factory supports every method; use it for the initial session
         // as well as later settings changes and independent diagnostics.
@@ -163,7 +163,7 @@ final class ContourPipeline {
     /// Independent UI work supplies scripted sessions; assembly supplies the
     /// real factory. Construction errors remain explicit to the caller.
     static func live(camera: any CameraFrameSource, sessionFactory: @escaping GuidanceSessionFactory,
-                     method: PanelTrackingMethod = .hybrid,
+                     method: PanelTrackingMethod = .magsacHybrid,
                      options: FeatureTrackingOptions = FeatureTrackingOptions(),
                      guidanceNow: @escaping @MainActor () -> ContinuousClock.Instant = { .now }) throws -> ContourPipeline {
         let samples = GuidanceCameraSamples()
