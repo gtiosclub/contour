@@ -22,6 +22,42 @@ struct GuidanceArrivalHoldTests {
         #expect(hold.update(sample(), at: epoch.advanced(by: .milliseconds(1250))).outcome == .arrived)
     }
 
+    @Test("A soft edge or brief detection gap does not advance or cancel the dwell")
+    func pausedDwell() {
+        var hold = GuidanceArrivalHold()
+        let epoch = ContinuousClock.now
+        for ms in stride(from: 0, through: 1000, by: 100) {
+            _ = hold.update(sample(), at: epoch.advanced(by: .milliseconds(ms)))
+        }
+        for ms in [1100, 1200, 1300] {
+            let state = hold.update(sample(0.03), at: epoch.advanced(by: .milliseconds(ms)),
+                                    pausesDwell: true)
+            #expect(state.vector == .onTarget && state.outcome == nil)
+        }
+        #expect(hold.update(sample(), at: epoch.advanced(by: .milliseconds(1400))).outcome == nil)
+        #expect(hold.update(sample(), at: epoch.advanced(by: .milliseconds(1650))).outcome == .arrived)
+    }
+
+    @Test("Fingertip loss and recovery need sustained evidence")
+    func fingertipPresence() {
+        var presence = GuidanceFingertipPresence()
+        let epoch = ContinuousClock.now
+        func update(_ detected: Bool, _ milliseconds: Int) -> GuidanceFingertipPresence.State {
+            presence.update(detected: detected, at: epoch.advanced(by: .milliseconds(milliseconds)))
+        }
+        #expect(update(true, 0) == .present)
+        #expect(update(false, 30) == .grace)
+        #expect(update(true, 80) == .present)
+        #expect(update(false, 100) == .grace)
+        #expect(update(false, 349) == .grace)
+        #expect(update(false, 350) == .missing)
+        #expect(update(true, 380) == .missing)
+        #expect(update(false, 440) == .missing)
+        #expect(update(true, 470) == .missing)
+        #expect(update(true, 619) == .missing)
+        #expect(update(true, 620) == .present)
+    }
+
     @Test("Leaving, losing the panel or unusable tracking cancels pending confirmation", arguments: [0, 1, 2])
     func cancellation(reason: Int) {
         var hold = GuidanceArrivalHold()

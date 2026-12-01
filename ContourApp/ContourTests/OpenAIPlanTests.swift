@@ -832,7 +832,7 @@ struct ServerStepsTests {
 @Suite("A server plan on a panel with no Time Cook")
 struct ServerStepsNumbersFirstTests {
     private let digits = Array("1234567890").map(String.init)
-    private func outcome(_ labels: [String], in map: SurfaceMap, numbersFirst: Bool = false) -> CookTimePlan.Outcome {
+    private func outcome(_ labels: [String], in map: SurfaceMap, numbersFirst: Bool? = false) -> CookTimePlan.Outcome {
         CookTimePlan.make(serverSteps: labels.map { label in map.buttons.first { $0.label == label }! }, in: map,
                           numbersFirst: numbersFirst)
     }
@@ -854,14 +854,19 @@ struct ServerStepsNumbersFirstTests {
         if case .plan = outcome(["Beverage"], in: map) {} else { Issue.record("No numbers, nothing to refuse") }
     }
 
-    @Test("The presenter's switch does the same on a panel that shows nothing, but never past a Magic Chef key")
+    @Test("The override allows digits and Start even when the scan reads Add 30 Sec")
     func theSwitch() {
         let bare = panel(labels: digits + ["Start/Pause", "Beverage"])
         #expect(outcome(["1", "0", "0", "Start/Pause"], in: bare) == .missing(CookTimePlan.noTimeCookKey))
         if case .plan = outcome(["1", "0", "0", "Start/Pause"], in: bare, numbersFirst: true) {} else { Issue.record("refused") }
         let magicChef = panel(labels: digits + ["Start/Pause", "Add 30 Sec", "Beverage"])
-        #expect(outcome(["1", "0", "0", "Start/Pause"], in: magicChef, numbersFirst: true)
+        #expect(outcome(["1", "0", "0", "Start/Pause"], in: magicChef, numbersFirst: nil)
                 == .missing(CookTimePlan.noClearKey(for: ["Time Cook"])))
+        #expect(outcome(["1", "0", "0"], in: magicChef, numbersFirst: true)
+                == .missing(CookTimePlan.endsWithoutStart))
+        if case .plan = outcome(["1", "0", "0", "Start/Pause"], in: magicChef, numbersFirst: true) {} else {
+            Issue.record("The override should allow a plan ending in Start")
+        }
     }
 }
 

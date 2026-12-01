@@ -204,11 +204,10 @@ struct PipelineWiringTests {
             tracking: ScriptedPrediction(script: frames), feedback: engine, liveComponents: [])
         await pipeline.guide(to: target)
         let received = await engine.received
-        try #require(received.count == 4)
+        try #require(received.count == 3)
         #expect(received[0].vector != nil && received[0].outcome == nil)
-        #expect(received[1].vector == nil && received[1].outcome == nil)
-        #expect(received[2].vector == .onTarget && received[2].outcome == nil)
-        #expect(received[3].vector == nil)
+        #expect(received[1].vector == .onTarget && received[1].outcome == nil)
+        #expect(received[2].vector == nil)
         #expect(await engine.outcomes.isEmpty)
     }
 
@@ -311,22 +310,29 @@ struct PipelineWiringTests {
         #expect(received.dropLast().allSatisfy { $0.outcome != .arrived })
     }
 
-    @Test("A frame that missed the finger keeps a pending hold, and keeps it on target")
-    func missedFingerKeepsTheHold() async {
+    @Test("An edge sample or missed fingertip preserves the cue and pauses the dwell",
+          arguments: [true, false])
+    func uncertainFingerKeepsTheHold(atEdge: Bool) async {
         let engine = PrintingFeedbackEngine(isPrinting: false)
         let epoch = ContinuousClock.now
         var tick = 0
-        let script = (0..<11).map { _ in targetFrame() } + [targetFrame(fingertip: nil)]
+        let target = MockSurfaceMaps.microwaveStartButton
+        let center = target.bounds.center
+        let zone = MockGuidance.arrivalZone(for: target)
+        let edge = PanelPoint(x: center.x, y: center.y - zone.y * 1.08)
+        let uncertainFrame = targetFrame(fingertip: atEdge ? edge : nil)
+        let script = (0..<11).map { _ in targetFrame() } + [uncertainFrame]
             + (0..<14).map { _ in targetFrame() }
         let pipeline = ContourPipeline(surfaceUnderstanding: MockSurfaceUnderstanding(),
             tracking: ScriptedFrames(script: script), feedback: engine, liveComponents: [], guidanceNow: {
                 defer { tick += 1 }
                 return epoch.advanced(by: .milliseconds(tick * 100))
             })
-        await pipeline.guide(to: MockSurfaceMaps.microwaveStartButton)
+        await pipeline.guide(to: target)
         let received = await engine.received
-        // Arrival at 1.3 s, the first target frame past 1.25 s, not 1.25 s after the miss.
-        #expect(received.count == 14)
+        // The uncertain frame and first recovered frame add no dwell time.
+        #expect(tick == 16)
+        #expect(received.count == (atEdge ? 16 : 15))
         #expect(received.dropLast().allSatisfy { $0.vector == .onTarget && $0.outcome == nil })
         #expect(await engine.outcomes == [.arrived])
     }

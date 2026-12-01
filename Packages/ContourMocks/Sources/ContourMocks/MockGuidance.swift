@@ -113,6 +113,7 @@ public enum MockGuidance {
         /// The largest half-sizes, so an oversized box can't swallow the panel.
         public static let widthCap = 0.12
         public static let heightCap = 0.05
+        public static let exitScale = 1.15
     }
 
     /// Half-sizes of the oval that counts as arrived on `button`, in panel units.
@@ -123,10 +124,13 @@ public enum MockGuidance {
     }
 
     /// Whether `fingertip` is inside `button`'s arrival oval.
-    public static func isInArrivalZone(_ fingertip: PanelPoint, of button: SurfaceMap.Button) -> Bool {
+    public static func isInArrivalZone(_ fingertip: PanelPoint, of button: SurfaceMap.Button,
+                                       scale: Double = 1) -> Bool {
         let zone = arrivalZone(for: button)
         let offset = fingertip.vector(to: button.bounds.center)
-        return (offset.dx / zone.x) * (offset.dx / zone.x) + (offset.dy / zone.y) * (offset.dy / zone.y) <= 1
+        let x = offset.dx / (zone.x * scale)
+        let y = offset.dy / (zone.y * scale)
+        return x * x + y * y <= 1
     }
 
     /// Guidance for one tracking frame heading toward a button.

@@ -58,7 +58,7 @@ nonisolated extension CookTimePlan {
     /// the time waits for it. With neither, no numbers at all. The sentence is built
     /// here from the same names as the steps, not taken from the model, so what the
     /// user hears is what they'll be guided through.
-    static func make(serverSteps: [SurfaceMap.Button], in map: SurfaceMap, numbersFirst: Bool = false) -> Outcome {
+    static func make(serverSteps: [SurfaceMap.Button], in map: SurfaceMap, numbersFirst: Bool? = false) -> Outcome {
         let start = TargetMatcher().match("start", in: map)?.button
         let steps = serverSteps.map { button in
             let label = trimmed(button.label)

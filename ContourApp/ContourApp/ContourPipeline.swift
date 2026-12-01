@@ -422,8 +422,10 @@ final class ContourPipeline {
     /// means the panel is fine and it's the finger that wasn't seen.
     nonisolated static func gap(in frame: TrackingFrame) -> String? {
         if frame.trackingQuality == .lost { return panelLost }
-        return frame.fingertip == nil ? "No fingertip seen." : nil
+        return frame.fingertip == nil ? fingertipLost : nil
     }
+
+    nonisolated private static let fingertipLost = "No fingertip seen."
 
     private func clearGuidancePreview() {
         guidancePreviewID = nil
@@ -439,6 +441,7 @@ final class ContourPipeline {
         var announced: OutcomeSignal?
         var loss = GuidanceLossEpisode()
         var arrivalHold = GuidanceArrivalHold()
+        var fingertipPresence = GuidanceFingertipPresence()
         var arrived = false
         var cannotTrack = false
         let trace = GuidanceTrace(target: target, method: "\(trackingMethod)", feedback: feedback)
@@ -516,8 +519,16 @@ final class ContourPipeline {
             let now = guidanceNow()
             let candidate = panelLossWarning == nil
                 ? arrivalCandidate(for: frame, target: target, panelAspect: aspect, trace: trace)
-                : .outcome(.lostTracking, at: frame.timestamp)
-            let state = arrivalHold.update(candidate, at: now)
+                : (.outcome(.lostTracking, at: frame.timestamp), false)
+            let (input, inEdgeBand) = candidate
+            let presence: GuidanceFingertipPresence.State
+            if input.outcome == nil || input.outcome == .arrived {
+                presence = fingertipPresence.update(detected: frame.fingertip != nil, at: now)
+            } else {
+                fingertipPresence = GuidanceFingertipPresence()
+                presence = .present
+            }
+            let state = arrivalHold.update(input, at: now, pausesDwell: inEdgeBand || presence == .grace)
             let decision = loss.update(isUsable: state.outcome != .lostTracking, at: now)
             trace.frame(frame, sample: sample?.frame.timestamp == frame.timestamp ? sample : nil, state: state,
                         decision: decision, status: hybridStatus, at: now)
@@ -555,6 +566,21 @@ final class ContourPipeline {
                 guidanceGap = Self.panelLost
                 trace.gap(Self.panelLost)
             case .resume:
+                if presence == .grace { continue }
+                if presence == .missing {
+                    arrivalHold.reset()
+                    guidanceTargetFrame = nil
+                    if guidanceGap != Self.fingertipLost {
+                        guidanceGap = Self.fingertipLost
+                        trace.gap(Self.fingertipLost)
+                        if let liveFeedback = feedback as? LiveFeedbackEngine {
+                            liveFeedback.quietForTrackingGap(showPaused: true)
+                        } else {
+                            await feedback.present(GuidanceState(timestamp: frame.timestamp, vector: nil))
+                        }
+                    }
+                    continue
+                }
                 let gap = Self.gap(in: frame)
                 if gap != guidanceGap {
                     guidanceGap = gap
@@ -604,15 +630,23 @@ final class ContourPipeline {
     /// alone and can reach a neighbouring key, so a finger resting on 8 would
     /// otherwise arrive at 0. A vetoed frame keeps guiding toward the target.
     private func arrivalCandidate(for frame: TrackingFrame, target: SurfaceMap.Button,
-                                  panelAspect: Double, trace: GuidanceTrace) -> GuidanceState {
+                                  panelAspect: Double, trace: GuidanceTrace) -> (GuidanceState, Bool) {
         let candidate = MockGuidance.state(for: frame, target: target, panelAspect: panelAspect)
-        guard candidate.outcome == .arrived, let fingertip = frame.fingertip,
-              let buttons = panelReference?.detection.map.buttons,
-              !GuidanceArrivalNeighbours.targetIsNearest(fingertip, target: target, among: buttons)
-        else { return candidate }
-        trace.veto(target, fingertip: fingertip, buttons: buttons)
-        return MockGuidance.state(fingertip: fingertip, target: target.bounds.center,
-                                  timestamp: frame.timestamp, arrivalRadius: 0, panelAspect: panelAspect)
+        guard candidate.outcome == nil || candidate.outcome == .arrived,
+              let fingertip = frame.fingertip,
+              MockGuidance.isInArrivalZone(fingertip, of: target, scale: MockGuidance.ArrivalTuning.exitScale)
+        else { return (candidate, false) }
+        if let buttons = panelReference?.detection.map.buttons,
+           !GuidanceArrivalNeighbours.targetIsNearest(fingertip, target: target, among: buttons) {
+            if candidate.outcome == .arrived {
+                trace.veto(target, fingertip: fingertip, buttons: buttons)
+                let direction = MockGuidance.state(fingertip: fingertip, target: target.bounds.center,
+                                                   timestamp: frame.timestamp, arrivalRadius: 0, panelAspect: panelAspect)
+                return (direction, false)
+            }
+            return (candidate, false)
+        }
+        return (candidate, candidate.outcome != .arrived)
     }
 
     nonisolated static let straighterRouteKey = "straighterRoute"

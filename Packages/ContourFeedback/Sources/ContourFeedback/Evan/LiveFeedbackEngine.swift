@@ -137,11 +137,15 @@ public final class LiveFeedbackEngine: FeedbackEngine {
 
     /// Pause spatial feedback without cutting off the short cue already playing.
     /// New instructions come from fresh tracking when the gap ends.
-    public func quietForTrackingGap() {
+    public func quietForTrackingGap(showPaused: Bool = false) {
         stopSpatialPlayback()
         voiceOutput.beginTrackingGap()
         current = nil
         didReachTarget = false
+        if showPaused {
+            direction = ExperienceDirectionInstruction()
+            instructionText = "Guidance paused."
+        }
     }
 
     /// Idempotent session cleanup. A later present must supply fresh guidance.

@@ -10,6 +10,8 @@ struct DebugMenu: View {
     @State private var savedTraces = 0
     @State private var confirmingDelete = false
     @AppStorage(CookTimePlan.numbersFirstKey) private var numbersFirst = true
+    @AppStorage(CookTimePlan.numbersFirstOverrideKey)
+    private var numbersFirstOverride = CookTimePlan.numbersFirstOverrideDefault
     @AppStorage(ContourPipeline.straighterRouteKey) private var straighterRoute = false
 
     var body: some View {
@@ -47,6 +49,11 @@ struct DebugMenu: View {
                     Toggle("Panel has no Time Cook (numbers first)", isOn: $numbersFirst)
                         .frame(minHeight: 44)
                     Text("Cook times type the numbers, then Start. Only for a microwave where a quick tap on a number doesn't start cooking. A scan that reads Time Cook or a Magic Chef key still uses Time Cook.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Toggle("Use numbers first despite other labels", isOn: $numbersFirstOverride)
+                        .frame(minHeight: 44)
+                    Text("Enable only if tapping a number waits for Start. Labels such as Add 30 Sec and Memory can be present. A detected Time Cook key still comes first.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Toggle("Straighter route", isOn: $straighterRoute)
