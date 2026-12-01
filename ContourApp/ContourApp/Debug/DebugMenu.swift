@@ -10,6 +10,7 @@ struct DebugMenu: View {
     @State private var savedTraces = 0
     @State private var confirmingDelete = false
     @AppStorage(CookTimePlan.numbersFirstKey) private var numbersFirst = true
+    @AppStorage(ContourPipeline.straighterRouteKey) private var straighterRoute = false
 
     var body: some View {
         ScrollView {
@@ -46,6 +47,11 @@ struct DebugMenu: View {
                     Toggle("Panel has no Time Cook (numbers first)", isOn: $numbersFirst)
                         .frame(minHeight: 44)
                     Text("Cook times type the numbers, then Start. Only for a microwave where a quick tap on a number doesn't start cooking. A scan that reads Time Cook or a Magic Chef key still uses Time Cook.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Toggle("Straighter route", isOn: $straighterRoute)
+                        .frame(minHeight: 44)
+                    Text("Experimental, off by default. Picks left, right, up or down by the panel's real shape, so a key below the finger gets Move down first. A finger starting beside the key can bounce up and down before it turns.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

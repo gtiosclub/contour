@@ -654,7 +654,7 @@ final class CameraLaunchModel {
             DebugTrace.log("plan.refused", ["from": "phone", "reason": "a time it can't do"])
             clearHeard()
             notePhonePlan()
-            await announce("I can do 30 seconds, a minute and a half, or 2 minutes.")
+            await announce("Say a time like 45 seconds or 2 minutes.")
             return
         }
         DebugTrace.log("ask.start", ["request": request])

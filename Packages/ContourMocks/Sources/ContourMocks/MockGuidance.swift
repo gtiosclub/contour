@@ -39,11 +39,17 @@ public enum MockGuidance {
     ///   - target: where the fingertip should end up.
     ///   - timestamp: stamped onto the returned state.
     ///   - arrivalRadius: how close counts as arrived, in panel units.
+    ///   - panelAspect: the panel's real height over its width. Panel space
+    ///     stretches both axes to 0...1, so on a tall keypad strip one unit
+    ///     sideways is much shorter than one unit down. The direction is taken
+    ///     in real proportions, so "left or down first" follows the hand's
+    ///     actual path. Distance and arrival stay in panel units.
     public static func state(
         fingertip: PanelPoint?,
         target: PanelPoint,
         timestamp: Date,
-        arrivalRadius: Double = 0.05
+        arrivalRadius: Double = 0.05,
+        panelAspect: Double = 1
     ) -> GuidanceState {
         guard let fingertip else {
             return GuidanceState(timestamp: timestamp, vector: nil)
@@ -60,10 +66,11 @@ public enum MockGuidance {
             )
         }
 
+        let real = PanelVector(dx: raw.dx, dy: raw.dy * panelAspect)
         return GuidanceState(
             timestamp: timestamp,
             vector: GuidanceVector(
-                direction: raw.normalized ?? .zero,
+                direction: real.normalized ?? .zero,
                 normalizedDistance: distance / panelDiagonal
             )
         )
@@ -115,7 +122,8 @@ public enum MockGuidance {
     public static func state(
         for frame: TrackingFrame,
         target: SurfaceMap.Button,
-        confidenceFloor: Double = 0.3
+        confidenceFloor: Double = 0.3,
+        panelAspect: Double = 1
     ) -> GuidanceState {
         if frame.trackingQuality == .lost {
             return .outcome(.lostTracking, at: frame.timestamp)
@@ -133,7 +141,8 @@ public enum MockGuidance {
             fingertip: frame.fingertip,
             target: target.bounds.center,
             timestamp: frame.timestamp,
-            arrivalRadius: 0
+            arrivalRadius: 0,
+            panelAspect: panelAspect
         )
     }
 }

@@ -17,22 +17,37 @@ nonisolated struct CookTime: Equatable {
     var digits: String
     var spoken: String
 
-    /// The cook time in `request`, or `nil` if there isn't exactly one we know.
+    /// `seconds` the way a microwave takes it: minutes, then two digits of
+    /// seconds, with no zero in front. 5 seconds is 5, 90 is 1, 3, 0, 10 minutes
+    /// is 1, 0, 0, 0. `nil` under a second or past 99:59, all four digits hold.
+    init?(seconds: Int) {
+        guard (1...5999).contains(seconds) else { return nil }
+        let (minutes, rest) = seconds.quotientAndRemainder(dividingBy: 60)
+        func count(_ n: Int, _ unit: String) -> String? { n == 0 ? nil : "\(n) \(unit)\(n == 1 ? "" : "s")" }
+        digits = minutes == 0 ? "\(rest)" : "\(minutes)" + String(format: "%02d", rest)
+        spoken = seconds == 90 ? "minute and a half"
+            : [count(minutes, "minute"), count(rest, "second")].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// The cook time in `request`, or `nil` if there isn't exactly one.
     ///
     /// Works on whole words, so "12 minutes" is not "2 minutes". A second number
-    /// or unit anywhere in the sentence ("2 minutes and 30 seconds", "2 and a
-    /// half minutes") means we didn't understand it, so it's `nil`, not a guess.
+    /// or unit anywhere in the sentence ("2 or 3 minutes", "5 seconds then 2
+    /// minutes") means we didn't understand it, so it's `nil`, not a guess. So is
+    /// a number with no unit: "cook for 5" could be seconds or minutes.
     static func parse(_ request: String) -> CookTime? {
         let said = words(in: request)
         guard !said.contains(where: otherKeys.contains) else { return nil }
         let sentence = " \(said.joined(separator: " ")) "
-        for (phrase, time) in phrases {
-            guard let range = sentence.range(of: " \(phrase) ") else { continue }
-            let rest = "\(sentence[..<range.lowerBound]) \(sentence[range.upperBound...])"
+        for (pattern, seconds) in forms {
+            guard let regex = try? Regex(" \(pattern) "), let match = sentence.firstMatch(of: regex) else { continue }
+            let rest = "\(sentence[..<match.range.lowerBound]) \(sentence[match.range.upperBound...])"
             let saysMore = rest.split(separator: " ").contains { word in
                 word.contains(where: \.isNumber) || units.contains(String(word))
             }
-            return saysMore ? nil : time
+            // "a", or no number before "minutes and a half", is one.
+            let numbers = match.output.dropFirst().map { $0.substring.flatMap { Int($0) } ?? 1 }
+            return saysMore ? nil : seconds(numbers).flatMap(CookTime.init(seconds:))
         }
         return nil
     }
@@ -47,28 +62,23 @@ nonisolated struct CookTime: Equatable {
         }
     }
 
-    /// Every cook time the phone plans by itself.
-    static var known: [CookTime] { times.map(\.time) }
+    /// The cook times a scan checks the panel for before it says Ready: the demo's
+    /// 1:30, and 2:00 and 0:30. Any other time's keys are checked when it's asked for.
+    static let checkedAtScan: [CookTime] = [90, 120, 30].compactMap(CookTime.init(seconds:))
 
-    private static let times: [(time: CookTime, phrases: [String])] = [
-        (CookTime(digits: "130", spoken: "minute and a half"), [
-            "a minutes and a half", "1 minutes and a half", "minutes and a half",
-            "1 and a half minutes", "1 and 1 half minutes", "1 and 1/2 minutes", "1 1/2 minutes",
-            "1.5 minutes", "1 point 5 minutes", "one.5 minutes",
-            "a minutes 30 seconds", "a minutes and 30 seconds", "a minutes 30", "a minutes and 30",
-            "1 minutes 30 seconds", "1 minutes and 30 seconds", "1 minutes 30", "1 minutes and 30",
-            "90 seconds", "1:30", "130", "1 30",
-        ]),
-        (CookTime(digits: "200", spoken: "2 minutes"), ["2 minutes", "2:00"]),
-        (CookTime(digits: "30", spoken: "30 seconds"), [
-            "30 seconds", "half a minutes", "a half minutes", "half minutes", "0:30",
-        ]),
+    /// The ways to say one cook time, each with the seconds its numbers make. Most
+    /// words first, so "a minute 30 seconds" is never just "30 seconds".
+    private static let forms: [(pattern: String, seconds: @Sendable ([Int]) -> Int?)] = [
+        (#"([0-9]{1,2}):([0-9]{2})"#, { $0[1] < 60 ? $0[0] * 60 + $0[1] : nil }),
+        (#"([0-9]{1,4}|a) minutes (?:and )?([0-9]{1,2})(?: seconds)?"#, { $0[1] < 60 ? $0[0] * 60 + $0[1] : nil }),
+        (#"(?:([0-9]{1,4}|a) )?minutes and a half"#, { $0[0] * 60 + 30 }),
+        (#"([0-9]{1,4})(?: and (?:a|1) half| (?:and )?1/2|\.5| point 5) minutes"#, { $0[0] * 60 + 30 }),
+        (#"(?:half a|a half|half) minutes"#, { _ in 30 }),
+        (#"([0-9]{1,4}) seconds"#, { $0[0] }),
+        (#"([0-9]{1,4}|a) minutes"#, { $0[0] * 60 }),
+        // "One thirty" with no unit, as the recognizer writes it.
+        (#"1 ?30"#, { _ in 90 }),
     ]
-
-    /// Longest first, so "a minute 30 seconds" is never just "30 seconds".
-    private static let phrases: [(phrase: String, time: CookTime)] = times
-        .flatMap { entry in entry.phrases.map { (phrase: $0, time: entry.time) } }
-        .sorted { $0.phrase.count > $1.phrase.count }
 
     /// These mean a different key: "add 30 seconds" is Add 30 Sec, and "set a
     /// timer for 2 minutes" or "don't cook for 2 minutes" shouldn't cook anything.
@@ -82,7 +92,7 @@ nonisolated struct CookTime: Equatable {
 
     private static let spellings: [String: String] = [
         "sec": "seconds", "secs": "seconds", "second": "seconds",
-        "min": "minutes", "mins": "minutes", "minute": "minutes",
+        "min": "minutes", "mins": "minutes", "minute": "minutes", "an": "a",
         "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
         "seven": "7", "eight": "8", "nine": "9", "ten": "10", "eleven": "11", "twelve": "12",
         "thirteen": "13", "fourteen": "14", "fifteen": "15", "sixteen": "16", "seventeen": "17",
@@ -90,15 +100,29 @@ nonisolated struct CookTime: Equatable {
         "fifty": "50", "sixty": "60", "seventy": "70", "eighty": "80", "ninety": "90", "hundred": "100",
     ]
 
+    private static let tens: Set<String> = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
     /// Lowercase words with their edge punctuation gone, spelled one way. The
-    /// recognizer writes "One minute, 30 seconds." and "130."
+    /// recognizer writes "One minute, 30 seconds." and "130." "Forty five" and
+    /// "forty-five" are 45, but "one thirty" stays 1 30.
     private static func words(in text: String) -> [String] {
-        text.lowercased()
+        let split = text.lowercased()
             .replacingOccurrences(of: "½", with: " 1/2")
             .split { $0.isWhitespace || $0 == "-" || $0 == "," }
             .map { $0.trimmingCharacters(in: .punctuationCharacters) }
             .filter { !$0.isEmpty }
-            .map { spellings[$0] ?? $0 }
+        var said: [String] = []
+        for (i, word) in split.enumerated() {
+            if i > 0, tens.contains(split[i - 1]), let ones = spellings[word].flatMap({ Int($0) }), (1...9).contains(ones),
+               let ten = Int(said[said.count - 1]) {
+                said[said.count - 1] = "\(ten + ones)"
+            } else if let dot = word.firstIndex(of: "."), let whole = spellings[String(word[..<dot])] {
+                said.append(whole + word[dot...])  // "One.5 minutes."
+            } else {
+                said.append(spellings[word] ?? word)
+            }
+        }
+        return said
     }
 }
 
@@ -204,10 +228,10 @@ nonisolated struct CookTimePlan: Equatable {
     /// A panel with no Time Cook key and nothing to show a number is safe to press first.
     static let noTimeCookKey = "No Time Cook key here, so I won't type a time."
 
-    /// Every key the phone's cook times press, in the order they're pressed.
+    /// Every key the cook times a scan checks for press, in the order they're pressed.
     static let cookTimeKeys: [String] = {
         var keys = ["Time Cook"]
-        for digit in CookTime.known.flatMap(\.digits).map(String.init) where !keys.contains(digit) {
+        for digit in CookTime.checkedAtScan.flatMap(\.digits).map(String.init) where !keys.contains(digit) {
             keys.append(digit)
         }
         return keys + ["Start"]
@@ -215,7 +239,7 @@ nonisolated struct CookTimePlan: Equatable {
 
     /// The keys in `cookTimeKeys` that `map` has no one clear key for, leaving out
     /// Time Cook where the panel types numbers first. Empty means every cook time
-    /// the phone knows can be guided on it.
+    /// a scan checks for can be guided on it.
     static func missingKeys(in map: SurfaceMap, numbersFirst: Bool = false) -> [String] {
         let needed = entry(on: map, numbersFirst: numbersFirst).needsTimeCook
             ? cookTimeKeys : cookTimeKeys.filter { $0 != "Time Cook" }

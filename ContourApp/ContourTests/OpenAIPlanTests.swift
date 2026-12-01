@@ -403,6 +403,8 @@ struct OpenAIVoiceFlowTests {
 
     @Test("Cook times never reach the server", arguments: [
         "cook for a minute and a half", "2 minutes", "30 seconds", "one minute thirty seconds", "90 seconds", "1:30",
+        "cook for 5 seconds", "cook for 45 seconds", "run it for 99 minutes", "heat it for a minute", "1:45",
+        "2 and a half minutes",
     ])
     func cookTimes(say: String) async {
         let r = await rig(say: say)
@@ -415,8 +417,7 @@ struct OpenAIVoiceFlowTests {
     }
 
     @Test("Times the phone doesn't know don't reach the server either", arguments: [
-        "cook for 45 seconds", "run it for 99 minutes", "heat it for a minute", "1:45", "cook for 90",
-        "2 and a half minutes", "add 45 seconds", "set a timer for 2 minutes",
+        "cook for 90", "cook for 5", "add 45 seconds", "set a timer for 2 minutes",
         "cook for one", "heat it up for one", "defrost one pound",
     ])
     func unknownTimes(say: String) async {
@@ -426,7 +427,7 @@ struct OpenAIVoiceFlowTests {
         #expect(r.server.requests.isEmpty)
         #expect(r.finger.streamCount == 0)
         #expect(r.model.planNote == "Plan from phone")
-        #expect(r.speaker.spoken == ["I can do 30 seconds, a minute and a half, or 2 minutes."])
+        #expect(r.speaker.spoken == ["Say a time like 45 seconds or 2 minutes."])
         #expect(r.model.voiceTranscript.isEmpty)
     }
 
