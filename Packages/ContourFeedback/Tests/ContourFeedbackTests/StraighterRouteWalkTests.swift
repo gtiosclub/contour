@@ -63,12 +63,12 @@ struct StraighterRouteWalkTests {
         return walk
     }
 
-    /// 0.84 is near the edge of Start's column, so on the way down the finger
+    /// 0.815 is near the edge of Start's arrival column, so on the way down the finger
     /// crosses a corner of the oval, inside both bands, where the farther axis
     /// is finished. At some speeds that says left a frame or two before arriving.
     @Test("From inside Start's column, the route goes down onto it, not sideways first", arguments: [1.0, 1.5, 2.5])
     func inColumnGoesStraightDown(cmPerSecond: Double) throws {
-        let from = PanelPoint(x: 0.84, y: 0.70), to = PanelPoint(x: 0.84, y: 0.85)
+        let from = PanelPoint(x: 0.815, y: 0.705), to = PanelPoint(x: 0.815, y: 0.85)
         let route = try walk(from: from, to: to, cmPerSecond: cmPerSecond, guide: straighter)
         #expect(route.arrived)
         #expect(route.said.first == "down")
