@@ -66,15 +66,39 @@ struct LiveFeedbackIntegrationTests {
         engine.stop()
     }
 
-    @Test("A drift warning shows while guiding, never over the arrival hold")
+    @Test("A drift warning shows under the finger's direction while guiding, never over the arrival hold")
     func driftWarningYieldsToHold() async {
         let engine = LiveFeedbackEngine()
         engine.setChannels(audio: false, voice: false, haptics: false)
         let drift = "Panel near the edge. Aim your phone a little left."
         await engine.present(state(0.4), panelDriftWarning: drift)
-        #expect(engine.instructionText == drift)
+        #expect(engine.instructionText == "Move right.\n" + drift)
+        await engine.present(state(0.4), panelDriftWarning: nil)
+        #expect(engine.instructionText == "Move right.")
         await engine.present(state(0), panelDriftWarning: drift)
         #expect(engine.instructionText == "Stop. Hold here.")
+        engine.stop()
+    }
+
+    @Test("The beat keeps going while the panel drifts")
+    func driftKeepsTheBeat() async throws {
+        var beats = 0
+        let haptics = HapticsExperienceEngine(onPulse: { beats += 1 })
+        let engine = LiveFeedbackEngine(haptics: haptics)
+        engine.setChannels(audio: false, voice: false, haptics: true)
+        let drift = "Panel near the edge. Aim your phone a little left."
+        // 2.8 beats a second at this distance.
+        await engine.present(state(0.6), panelDriftWarning: drift)
+        #expect(haptics.isRunning && haptics.mode == .pulsed)
+        try await Task.sleep(for: .milliseconds(30))
+        let before = beats
+        #expect(before > 0)
+        // A frame every 100 ms, as tracking sends them, all drifting.
+        for _ in 0..<8 {
+            try await Task.sleep(for: .milliseconds(100))
+            await engine.present(state(0.6), panelDriftWarning: drift)
+        }
+        #expect(haptics.isRunning && beats > before)
         engine.stop()
     }
 

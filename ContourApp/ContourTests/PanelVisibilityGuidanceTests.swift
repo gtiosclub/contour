@@ -12,25 +12,74 @@ import Tracking
 struct PanelVisibilityGuidanceTests {
     @Test("Out of view under 300 ms says nothing; longer says which way to aim at 400 ms", arguments: [false, true])
     func outOfViewRidesOut(long: Bool) async throws {
+        // In view, out of view to the right, then back in view. The second frame
+        // after the loss is 250 ms on, or 400 ms on when it's long.
+        let offsets = long ? [0, 100, 400, 500, 520] : [0, 100, 350, 380, 400]
+        let outOfView: Set<Int> = long ? [1, 2, 3] : [1, 2]
+        let shown = try await guide(through: offsets.enumerated().map { index, offset in
+            (offset, outOfView.contains(index) ? nil : 0.3)
+        })
+
+        let warning = ContourPipeline.panelOutOfView(.right)
+        if long {
+            // Ridden out, quiet at 300 ms, then the announcement says which way.
+            #expect(!shown[0 ..< 4].contains(warning))
+            #expect(shown[4] == warning)
+        } else {
+            #expect(!shown.contains(warning))
+            #expect(!shown.contains("Guidance paused."))
+        }
+    }
+
+    @Test("Back in view after being out of view, the finger's direction is given as soon as the panel is steady")
+    func directionResumesAfterOutOfView() async throws {
+        // Out of view from 100 ms, announced at 500 ms, back at 600 ms and steady
+        // for 150 ms by 800 ms.
+        let shown = try await guide(through: [(0, 0.3), (100, nil), (400, nil), (500, nil),
+                                              (600, 0.3), (700, 0.3), (800, 0.3), (850, 0.3)])
+        let warning = ContourPipeline.panelOutOfView(.right)
+        #expect(shown[4] == warning)
+        // Until it's steady, the warning stays up; then the direction, at once.
+        #expect(shown[5 ..< 7].allSatisfy { $0 == warning })
+        #expect(shown[7].hasPrefix("Move "), "\(shown[7])")
+    }
+
+    @Test("A drift jittering at the edge keeps the finger's direction on screen, with one steady warning under it")
+    func driftKeepsTheDirection() async throws {
+        // A panel 0.5 wide drifting right: its right edge 0.07, 0.06 then 0.05
+        // from the view's over 400 ms. Then 2 s jittering in and out across the
+        // margin, every 33 ms, which used to flip the warning frame to frame.
+        var frames: [(Int, Double?)] = [(0, 0.43), (200, 0.44), (400, 0.45)]
+        for frame in 1...60 { frames.append((400 + frame * 33, frame.isMultiple(of: 2) ? 0.45 : 0.39)) }
+        frames.append((2_500, 0.45))
+        let shown = try await guide(through: frames)
+
+        let direction = try #require(shown[3].split(separator: "\n").first.map(String.init))
+        #expect(direction.hasPrefix("Move "))
+        // From the frame after the drift began, every line is the direction with the warning under it.
+        #expect(shown[4...].allSatisfy { $0 == direction + "\n" + ContourPipeline.panelNearEdge(.right) },
+                "\(Set(shown[4...]))")
+    }
+
+    /// What feedback shows as each frame comes in, before it's handled: one frame
+    /// per `(ms, left)`, with the panel 0.5 wide in the camera's view from `left`,
+    /// or lost and out of view to the right for `nil`. The finger is on the far
+    /// side of the panel from the target.
+    private func guide(through frames: [(ms: Int, left: Double?)]) async throws -> [String] {
         var session: VisibilitySession?
         let factory: GuidanceSessionFactory = { _, _, _, onSample in
             let made = VisibilitySession(onSample: onSample)
             session = made
             return made
         }
-        // In view, out of view to the right, then back in view. The second frame
-        // after the loss is 250 ms on, or 400 ms on when it's long.
-        let offsets = long ? [0, 100, 400, 500, 520] : [0, 100, 350, 380, 400]
-        let outOfView: Set<Int> = long ? [1, 2, 3] : [1, 2]
         let epoch = ContinuousClock.now
         var reads = 0
-        // What feedback shows as each frame comes in, before it's handled.
         var shown: [String] = []
         var pipeline: ContourPipeline?
         pipeline = try ContourPipeline.live(camera: NoCamera(), sessionFactory: factory, guidanceNow: {
             if let engine = pipeline?.feedback as? LiveFeedbackEngine { shown.append(engine.instructionText) }
             defer { reads += 1 }
-            return epoch.advanced(by: .milliseconds(offsets[reads]))
+            return epoch.advanced(by: .milliseconds(frames[reads].ms))
         })
         let guiding = try #require(pipeline)
         let engine = try #require(guiding.feedback as? LiveFeedbackEngine)
@@ -44,13 +93,13 @@ struct PanelVisibilityGuidanceTests {
 
         let start = Date()
         let tip = PanelPoint(x: target.bounds.center.x > 0.5 ? 0.05 : 0.95, y: 0.5)
-        for (index, offset) in offsets.enumerated() {
-            let time = start.addingTimeInterval(Double(offset) / 1000)
-            if outOfView.contains(index) {
-                source.send(.lost(at: time), visibility: Self.quad(left: 1.4))
-            } else {
+        for (index, frame) in frames.enumerated() {
+            let time = start.addingTimeInterval(Double(frame.ms) / 1000)
+            if let left = frame.left {
                 source.send(TrackingFrame(timestamp: time, fingertip: tip, panel: Self.pose, trackingQuality: .good),
-                            visibility: Self.quad(left: 0.3))
+                            visibility: Self.quad(left: left))
+            } else {
+                source.send(.lost(at: time), visibility: Self.quad(left: 1.4))
             }
             let deadline = ContinuousClock.now.advanced(by: .seconds(3))
             while reads <= index, ContinuousClock.now < deadline {
@@ -59,18 +108,9 @@ struct PanelVisibilityGuidanceTests {
         }
         source.finish()
         await task.value
-
-        let warning = ContourPipeline.panelOutOfView(.right)
-        try #require(shown.count == offsets.count)
-        if long {
-            // Ridden out, quiet at 300 ms, then the announcement says which way.
-            #expect(!shown[0 ..< 4].contains(warning))
-            #expect(shown[4] == warning)
-        } else {
-            #expect(!shown.contains(warning))
-            #expect(!shown.contains("Guidance paused."))
-        }
         await guiding.stopGuidance()
+        try #require(shown.count == frames.count)
+        return shown
     }
 
     private static let pose = PanelPose(column0: SIMD4(1, 0, 0, 0), column1: SIMD4(0, 1, 0, 0),

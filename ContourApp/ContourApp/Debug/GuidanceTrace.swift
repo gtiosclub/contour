@@ -34,6 +34,7 @@ final class GuidanceTrace {
     private var vetoing = false
     private var vetoed = false
     private var drifting: PanelVisibilityAlert.Direction?
+    private var saying: String?
 
     /// Counts for one summary line.
     private struct Second {
@@ -168,8 +169,19 @@ final class GuidanceTrace {
     func drift(_ direction: PanelVisibilityAlert.Direction?) {
         #if DEBUG
         guard direction != drifting else { return }
+        let event = direction == nil ? "exit" : drifting == nil ? "enter" : "turn"
         drifting = direction
-        change("guide.drift", ["direction": direction?.rawValue])
+        change("guide.drift", ["event": event, "direction": direction?.rawValue])
+        #endif
+    }
+
+    /// The panel warning the voice is saying, drifting or out of view, logged
+    /// once as it starts.
+    func warningSaid(_ warning: String?) {
+        #if DEBUG
+        guard warning != saying else { return }
+        saying = warning
+        if let warning { change("guide.warningSaid", ["text": warning]) }
         #endif
     }
 

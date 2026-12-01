@@ -63,6 +63,13 @@ struct ExperienceVoicePolicy {
         closestDistance = nil
     }
 
+    /// The next update says the direction again, even if it hasn't changed: a
+    /// panel warning was said in its place, and the finger still needs to know
+    /// which way to go.
+    mutating func sayDirectionAgain() {
+        previous = nil
+    }
+
     mutating func update(_ guidance: ExperienceVoiceGuidance, distance: Double,
                          at time: TimeInterval, isSpeaking: Bool) -> [ExperienceVoiceCue]? {
         guard time.isFinite else { return nil }
@@ -122,24 +129,100 @@ struct ExperienceVoicePolicy {
     }
 }
 
-/// Give a current drift warning the next free speech slot. No text is
+/// Give a current drift warning the next free speech slot, once while it lasts.
+/// The same words aren't said again within `cooldown` of the last time, even if
+/// the warning went and came back; new words, a new way to aim, are. No text is
 /// retained while waiting, so a correction can withdraw a pending cue.
 struct PanelDriftSpeechPolicy {
     enum Decision: Equatable {
         case guide, wait, speak(String)
     }
 
-    private var warned = false
+    static let cooldown: TimeInterval = 5
 
-    mutating func update(_ warning: String?, isSpeaking: Bool) -> Decision {
+    /// What the current warning has had said for it.
+    private var said: String?
+    private var last: (text: String, at: TimeInterval)?
+
+    mutating func update(_ warning: String?, isSpeaking: Bool, at time: TimeInterval) -> Decision {
         guard let warning else {
-            warned = false
+            said = nil
             return .guide
         }
-        guard !warned else { return .guide }
+        guard warning != said else { return .guide }
+        if let last, last.text == warning, time - last.at < Self.cooldown {
+            said = warning
+            return .guide
+        }
         guard !isSpeaking else { return .wait }
-        warned = true
+        said = warning
+        last = (warning, time)
         return .speak(warning)
+    }
+
+    /// The voice stopped. A warning still current afterwards is a new one, but
+    /// the cooldown carries on.
+    mutating func endWarning() {
+        said = nil
+    }
+}
+
+/// What the voice does next while guiding: a direction clip, a panel warning, or
+/// cutting a warning off. A drift warning gets the next free slot, the direction
+/// clips wait while it's said, and the direction is said again once it ends, so
+/// the finger always hears which way to go. Clock-injected like the policies it
+/// runs, so a whole drift can be played through in a test.
+struct VoiceGuidanceTurns {
+    enum Turn: Equatable {
+        case cues([ExperienceVoiceCue])
+        case warning(String)
+        case cutWarning
+    }
+
+    private var directions = ExperienceVoicePolicy()
+    private var drift = PanelDriftSpeechPolicy()
+
+    /// - Parameters:
+    ///   - isSpeaking: A clip or a warning is playing.
+    ///   - sayingWarning: That's a panel warning.
+    mutating func update(_ guidance: ExperienceVoiceGuidance, distance: Double, at time: TimeInterval,
+                         panelDriftWarning: String?, isSpeaking: Bool, sayingWarning: Bool) -> Turn? {
+        if guidance == .holding {
+            // Stop outranks a panel warning: it cuts one off, and none starts
+            // during the arrival hold.
+            if let cues = directions.update(guidance, distance: distance, at: time, isSpeaking: isSpeaking) {
+                return .cues(cues)
+            }
+            return sayingWarning ? .cutWarning : nil
+        }
+        switch drift.update(panelDriftWarning, isSpeaking: isSpeaking, at: time) {
+        case .wait: return nil
+        case let .speak(text): return .warning(text)
+        case .guide: if sayingWarning { return nil }
+        }
+        return directions.update(guidance, distance: distance, at: time, isSpeaking: isSpeaking).map(Turn.cues)
+    }
+
+    /// The drift warning to say when there's no direction to give, if it's time.
+    mutating func warning(_ text: String?, at time: TimeInterval, isSpeaking: Bool) -> String? {
+        guard case let .speak(text) = drift.update(text, isSpeaking: isSpeaking, at: time) else { return nil }
+        return text
+    }
+
+    /// A panel warning was said to the end.
+    mutating func warningEnded() {
+        directions.sayDirectionAgain()
+    }
+
+    mutating func beginTrackingGap() {
+        directions.beginTrackingGap()
+    }
+
+    /// Directions start over. A warning still current is said again only if
+    /// its cooldown is up.
+    mutating func startOver() {
+        directions = ExperienceVoicePolicy()
+        drift.endWarning()
     }
 }
 
@@ -152,15 +235,20 @@ public final class VoiceExperienceEngine {
     public private(set) var isSpeaking = false
     public private(set) var lastError: String?
 
-    @ObservationIgnored private var policy = ExperienceVoicePolicy()
+    /// The panel warning being said, if one is.
+    public private(set) var panelWarning: String?
+
+    @ObservationIgnored private var turns = VoiceGuidanceTurns()
     @ObservationIgnored private var players: [ExperienceVoiceCue: AVAudioPlayer] = [:]
     @ObservationIgnored private var playbackTask: Task<Void, Never>?
     @ObservationIgnored private var playbackID: UUID?
     @ObservationIgnored private lazy var synthesizer = AVSpeechSynthesizer()
-    @ObservationIgnored private var panelDriftSpeech = PanelDriftSpeechPolicy()
-    @ObservationIgnored private var speakingPanelWarning = false
 
+    /// The clips' speed, and the panel warnings' on top of the default speech rate.
     public var playbackRate: Float = 1
+    /// The voice the panel warnings are said in. The app passes its own, so they
+    /// sound like everything else it says; nil is the system's default voice.
+    @ObservationIgnored public var speechVoice: @MainActor () -> AVSpeechSynthesisVoice? = { nil }
 
     public init() {}
 
@@ -188,7 +276,7 @@ public final class VoiceExperienceEngine {
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
             #endif
-            policy = ExperienceVoicePolicy()
+            turns.startOver()
             isRunning = true
         } catch {
             stop()
@@ -200,14 +288,19 @@ public final class VoiceExperienceEngine {
     public func update(_ guidance: ExperienceVoiceGuidance, distance: Double, at time: TimeInterval,
                        panelDriftWarning: String? = nil) {
         guard isRunning else { return }
-        if guidance == .holding {
-            // Stop outranks a panel warning: it cuts one off, and none starts
-            // during the arrival hold.
-            if speakingPanelWarning { cancelPlayback() }
-        } else {
-            guard !updatePanelDriftWarning(panelDriftWarning) else { return }
+        let cues: [ExperienceVoiceCue]
+        switch turns.update(guidance, distance: distance, at: time, panelDriftWarning: panelDriftWarning,
+                            isSpeaking: isSpeaking, sayingWarning: panelWarning != nil) {
+        case nil: return
+        case .cutWarning:
+            cancelPlayback()
+            return
+        case let .warning(text):
+            speakPanelWarning(text)
+            return
+        case let .cues(next):
+            cues = next
         }
-        guard let cues = policy.update(guidance, distance: distance, at: time, isSpeaking: isSpeaking) else { return }
         cancelPlayback()
         let id = UUID()
         playbackID = id
@@ -237,46 +330,45 @@ public final class VoiceExperienceEngine {
 
     /// Preserve the current cue and direction history while tracking recovers.
     func beginTrackingGap() {
-        policy.beginTrackingGap()
+        turns.beginTrackingGap()
     }
 
-    @discardableResult
-    func updatePanelDriftWarning(_ warning: String?) -> Bool {
-        guard isRunning else { return false }
-        switch panelDriftSpeech.update(warning, isSpeaking: isSpeaking) {
-        case .wait: return true
-        case .guide: return speakingPanelWarning
-        case let .speak(text):
-            speakPanelWarning(text)
-            return true
-        }
+    /// A drift warning when there's no direction to give, said if it's time.
+    func updatePanelDriftWarning(_ warning: String?, at time: TimeInterval) {
+        guard isRunning, let text = turns.warning(warning, at: time, isSpeaking: isSpeaking) else { return }
+        speakPanelWarning(text)
     }
 
+    /// Said in the app's voice and at its Voice Speed. Once it has been said to
+    /// the end, the next update says the direction again.
     func speakPanelWarning(_ text: String) {
         guard isRunning else { return }
         cancelPlayback()
         let id = UUID()
         playbackID = id
         isSpeaking = true
-        speakingPanelWarning = true
-        synthesizer.speak(AVSpeechUtterance(string: text))
+        panelWarning = text
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = speechVoice()
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * playbackRate
+        synthesizer.speak(utterance)
         playbackTask = Task { @MainActor [weak self] in
             repeat {
                 do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
                 guard self?.playbackID == id else { return }
             } while self?.synthesizer.isSpeaking == true
-            self?.speakingPanelWarning = false
+            self?.panelWarning = nil
             self?.isSpeaking = false
             self?.playbackID = nil
             self?.playbackTask = nil
+            self?.turns.warningEnded()
         }
     }
 
     public func stop() {
         cancelPlayback()
         isRunning = false
-        panelDriftSpeech = PanelDriftSpeechPolicy()
-        policy = ExperienceVoicePolicy()
+        turns.startOver()
     }
 
     static func resourceURL(for cue: ExperienceVoiceCue) -> URL? {
@@ -288,8 +380,8 @@ public final class VoiceExperienceEngine {
         playbackTask?.cancel()
         playbackTask = nil
         for player in players.values { player.stop() }
-        if speakingPanelWarning { synthesizer.stopSpeaking(at: .immediate) }
-        speakingPanelWarning = false
+        if panelWarning != nil { synthesizer.stopSpeaking(at: .immediate) }
+        panelWarning = nil
         isSpeaking = false
     }
 

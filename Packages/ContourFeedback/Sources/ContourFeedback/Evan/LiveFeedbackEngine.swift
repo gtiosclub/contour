@@ -97,7 +97,7 @@ public final class LiveFeedbackEngine: FeedbackEngine {
             startFreshnessWatch()
             if voiceEnabled {
                 try? voiceOutput.start()
-                voiceOutput.updatePanelDriftWarning(panelDriftWarning)
+                voiceOutput.updatePanelDriftWarning(panelDriftWarning, at: ProcessInfo.processInfo.systemUptime)
             }
             return
         }
@@ -188,7 +188,10 @@ public final class LiveFeedbackEngine: FeedbackEngine {
         }
         let now = ProcessInfo.processInfo.systemUptime
         direction.update(vector, at: now)
-        instructionText = panelDriftWarning ?? direction.text
+        // The panel is still tracked while it drifts, so the finger keeps its
+        // direction, on screen and in the clips, beat and haptics, with the
+        // warning under it.
+        instructionText = [direction.text, panelDriftWarning].compactMap { $0 }.joined(separator: "\n")
         if voiceEnabled {
             try? voiceOutput.start()
             voiceOutput.update(direction.voiceGuidance, distance: vector.normalizedDistance, at: now,

@@ -108,6 +108,9 @@ final class ContourPipeline {
         self.tracking = tracking
         self.feedback = feedback
         self.liveComponents = liveComponents
+        // Remy's panel warnings, in the voice the rest of the app speaks in.
+        // Voice Speed reaches them with the clips' speed, through setChannels.
+        (feedback as? LiveFeedbackEngine)?.voice.speechVoice = { BestVoice.voice }
         observeInterruptions()
     }
 
@@ -535,6 +538,7 @@ final class ContourPipeline {
                 if announced == .lostTracking, let panelLossWarning, let live = feedback as? LiveFeedbackEngine {
                     await live.present(.outcome(.lostTracking, at: frame.timestamp), panelDriftWarning: nil,
                                        panelLossWarning: panelLossWarning)
+                    trace.warningSaid(live.voice.panelWarning)
                 }
                 continue
             case .announceLoss:
@@ -558,6 +562,7 @@ final class ContourPipeline {
             if let live = feedback as? LiveFeedbackEngine {
                 await live.present(state, panelDriftWarning: drift.map(Self.panelNearEdge),
                                    panelLossWarning: state.outcome == .lostTracking ? panelLossWarning : nil)
+                trace.warningSaid(live.voice.panelWarning)
             } else {
                 await feedback.present(state)
             }

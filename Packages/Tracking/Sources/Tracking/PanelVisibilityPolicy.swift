@@ -12,6 +12,12 @@ public enum PanelVisibilityAlert: Equatable, Sendable {
 
 /// Uses upright camera coordinates. The nearest edge controls when to warn,
 /// and the panel center controls which way to aim the phone.
+///
+/// A drift warning holds until the panel is clearly back in: every edge more
+/// than twice the margin from the view's for half a second. Tracking jitters a
+/// panel at the margin back and forth every frame, and a warning that came and
+/// went with it changed the screen and the voice every few frames. Its
+/// direction changes the same way, only once a new one has held for half a second.
 public struct PanelVisibilityPolicy: Sendable {
     private struct Trend: Sendable {
         var since: Date
@@ -20,7 +26,22 @@ public struct PanelVisibilityPolicy: Sendable {
         var warning: Bool
     }
 
+    /// The warning being given, once a drift started it.
+    private struct Drift: Sendable {
+        var direction: PanelVisibilityAlert.Direction
+        /// Since when the panel has been clearly in, or not seen.
+        var clearSince: Date?
+        /// Another direction, and since when it has held.
+        var turning: (direction: PanelVisibilityAlert.Direction, since: Date)?
+    }
+
+    /// How close an edge of the panel comes to the view's before a drift counts.
+    static let margin = 0.08
+    /// How long the panel has to be clearly in, or a new direction to hold, to change the warning.
+    static let settle: TimeInterval = 0.5
+
     private var trends = [Trend?](repeating: nil, count: 4)
+    private var drift: Drift?
     private var lastFrame: Date?
 
     public init() {}
@@ -29,16 +50,17 @@ public struct PanelVisibilityPolicy: Sendable {
         guard let quad else {
             resetTrends()
             lastFrame = nil
-            return nil
+            return holdingDrift(clear: true, at: time)
         }
         if let lastFrame, !(0...0.4).contains(time.timeIntervalSince(lastFrame)) {
             resetTrends()
+            if time < lastFrame { drift = nil }
         }
         lastFrame = time
         let outline = [quad.topLeft, quad.topRight, quad.bottomRight, quad.bottomLeft]
         guard outline.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
             resetTrends()
-            return nil
+            return holdingDrift(clear: true, at: time)
         }
         let center = outline.reduce(into: SIMD2<Double>.zero) { $0 += SIMD2($1.x - 0.5, $1.y - 0.5) }
         let direction: PanelVisibilityAlert.Direction = abs(center.x) >= abs(center.y)
@@ -46,6 +68,7 @@ public struct PanelVisibilityPolicy: Sendable {
             : (center.y < 0 ? .up : .down)
         if !Self.overlapsFrame(outline) {
             resetTrends()
+            drift = nil
             return .outOfView(direction)
         }
 
@@ -56,11 +79,44 @@ public struct PanelVisibilityPolicy: Sendable {
         for (edge, gap) in gaps.enumerated() {
             updateTrend(at: edge, gap: gap, time: time)
         }
-        return trends.contains { $0?.warning == true } ? .drifting(direction) : nil
+        if drift == nil, trends.contains(where: { $0?.warning == true }) {
+            drift = Drift(direction: direction)
+        }
+        return holdingDrift(clear: gaps.min()! > 2 * Self.margin, toward: direction, at: time)
+    }
+
+    /// The drift warning, if one is being given, until the panel has been `clear`
+    /// for `settle`. Its direction turns to `direction` once that has held as long.
+    private mutating func holdingDrift(clear: Bool, toward direction: PanelVisibilityAlert.Direction? = nil,
+                                       at time: Date) -> PanelVisibilityAlert? {
+        guard var current = drift else { return nil }
+        if clear {
+            let since = current.clearSince ?? time
+            guard time.timeIntervalSince(since) < Self.settle else {
+                drift = nil
+                return nil
+            }
+            current.clearSince = since
+        } else {
+            current.clearSince = nil
+        }
+        if let direction, direction != current.direction {
+            let since = current.turning?.direction == direction ? current.turning!.since : time
+            if time.timeIntervalSince(since) >= Self.settle {
+                current.direction = direction
+                current.turning = nil
+            } else {
+                current.turning = (direction, since)
+            }
+        } else if direction != nil {
+            current.turning = nil
+        }
+        drift = current
+        return .drifting(current.direction)
     }
 
     private mutating func updateTrend(at edge: Int, gap: Double, time: Date) {
-        guard gap <= 0.08 else {
+        guard gap <= Self.margin else {
             trends[edge] = nil
             return
         }
