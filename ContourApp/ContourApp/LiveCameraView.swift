@@ -576,7 +576,8 @@ struct LiveCameraView: View {
             if !experience.voiceTranscript.isEmpty {
                 Text("You asked: “\(experience.voiceTranscript)”").font(.contour(.callout)).lineLimit(2)
             }
-            Text(experience.guidanceInstruction).font(.contour(.headline, weight: .semibold)).lineLimit(3)
+            Text(experience.guidanceInstruction).font(.contour(.headline, weight: .semibold))
+                .lineLimit(textSize.isAccessibilitySize ? nil : 3)
         } else if let error = experience.error {
             Text(error).font(.contour(.callout)).lineLimit(3)
         } else if experience.hasSelectionContent && !experience.busy {

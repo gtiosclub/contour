@@ -64,6 +64,34 @@ struct PanelVisibilityTests {
         #expect(policy.update(low, at: start + 1.2) == .drifting(.down))
     }
 
+    @Test func overshootingBackIntoViewNeverTurnsTheWarningAround() {
+        var policy = PanelVisibilityPolicy()
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        _ = policy.update(quad(right: 0.93), at: start)
+        _ = policy.update(quad(right: 0.94), at: start + 0.2)
+        #expect(policy.update(quad(right: 0.95), at: start + 0.4) == .drifting(.right))
+        // Aimed right and a little past: left of centre, but no edge near the view's.
+        let back = start + 0.5
+        for frame in 0...30 {
+            let time = back + Double(frame) / 30
+            let alert = policy.update(quad(right: 0.6), at: time)
+            #expect(alert != .drifting(.left), "frame \(frame)")
+            if time.timeIntervalSince(back) >= 0.5 { #expect(alert == nil, "frame \(frame)") }
+        }
+    }
+
+    @Test func aTallPanelClearsOnceTheEdgeThatDriftedIsBackIn() {
+        var policy = PanelVisibilityPolicy()
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        // 0.8 tall, so its top and bottom are never more than 0.16 in.
+        _ = policy.update(quad(right: 0.93, top: 0.1, bottom: 0.9), at: start)
+        _ = policy.update(quad(right: 0.94, top: 0.1, bottom: 0.9), at: start + 0.2)
+        #expect(policy.update(quad(right: 0.95, top: 0.1, bottom: 0.9), at: start + 0.4) == .drifting(.right))
+        #expect(policy.update(quad(right: 0.75, top: 0.1, bottom: 0.9), at: start + 0.5) == .drifting(.right))
+        #expect(policy.update(quad(right: 0.75, top: 0.1, bottom: 0.9), at: start + 0.8) == .drifting(.right))
+        #expect(policy.update(quad(right: 0.75, top: 0.1, bottom: 0.9), at: start + 1.0) == nil)
+    }
+
     @Test func outOfViewReplacesTheDriftAndStartsOver() {
         var policy = PanelVisibilityPolicy()
         let start = Date(timeIntervalSinceReferenceDate: 0)
@@ -98,8 +126,8 @@ struct PanelVisibilityTests {
         #expect(policy.update(diagonal, at: Date()) == .outOfView(.right))
     }
 
-    private func quad(right: Double) -> PanelQuad {
-        PanelQuad(topLeft: .init(x: right - 0.5, y: 0.3), topRight: .init(x: right, y: 0.3),
-                  bottomRight: .init(x: right, y: 0.7), bottomLeft: .init(x: right - 0.5, y: 0.7))
+    private func quad(right: Double, top: Double = 0.3, bottom: Double = 0.7) -> PanelQuad {
+        PanelQuad(topLeft: .init(x: right - 0.5, y: top), topRight: .init(x: right, y: top),
+                  bottomRight: .init(x: right, y: bottom), bottomLeft: .init(x: right - 0.5, y: bottom))
     }
 }

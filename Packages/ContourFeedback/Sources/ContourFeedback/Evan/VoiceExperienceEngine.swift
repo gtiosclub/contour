@@ -353,10 +353,20 @@ public final class VoiceExperienceEngine {
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * playbackRate
         synthesizer.speak(utterance)
         playbackTask = Task { @MainActor [weak self] in
-            repeat {
+            // Speech can take a moment to start, longer while a voice loads, so
+            // the warning is over only once it has started and stopped, or never
+            // started within 2 s.
+            var started = false
+            let begun = ContinuousClock.now
+            while true {
                 do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
-                guard self?.playbackID == id else { return }
-            } while self?.synthesizer.isSpeaking == true
+                guard let self, self.playbackID == id else { return }
+                if self.synthesizer.isSpeaking {
+                    started = true
+                } else if started || begun.duration(to: .now) > .seconds(2) {
+                    break
+                }
+            }
             self?.panelWarning = nil
             self?.isSpeaking = false
             self?.playbackID = nil
@@ -380,7 +390,7 @@ public final class VoiceExperienceEngine {
         playbackTask?.cancel()
         playbackTask = nil
         for player in players.values { player.stop() }
-        if panelWarning != nil { synthesizer.stopSpeaking(at: .immediate) }
+        if panelWarning != nil || synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
         panelWarning = nil
         isSpeaking = false
     }

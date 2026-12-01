@@ -13,11 +13,12 @@ public enum PanelVisibilityAlert: Equatable, Sendable {
 /// Uses upright camera coordinates. The nearest edge controls when to warn,
 /// and the panel center controls which way to aim the phone.
 ///
-/// A drift warning holds until the panel is clearly back in: every edge more
-/// than twice the margin from the view's for half a second. Tracking jitters a
-/// panel at the margin back and forth every frame, and a warning that came and
-/// went with it changed the screen and the voice every few frames. Its
-/// direction changes the same way, only once a new one has held for half a second.
+/// A drift warning holds until the panel is clearly back in: the edges that
+/// drifted more than twice the margin from the view's for half a second. Tracking
+/// jitters a panel at the margin back and forth every frame, and a warning that
+/// came and went with it changed the screen and the voice every few frames. Its
+/// direction changes the same way, only while an edge is at the margin and once
+/// a new one has held for half a second.
 public struct PanelVisibilityPolicy: Sendable {
     private struct Trend: Sendable {
         var since: Date
@@ -29,6 +30,8 @@ public struct PanelVisibilityPolicy: Sendable {
     /// The warning being given, once a drift started it.
     private struct Drift: Sendable {
         var direction: PanelVisibilityAlert.Direction
+        /// The edges that drifted last, as indexes into the gaps: left, right, top, bottom.
+        var edges: [Int]
         /// Since when the panel has been clearly in, or not seen.
         var clearSince: Date?
         /// Another direction, and since when it has held.
@@ -79,10 +82,14 @@ public struct PanelVisibilityPolicy: Sendable {
         for (edge, gap) in gaps.enumerated() {
             updateTrend(at: edge, gap: gap, time: time)
         }
-        if drift == nil, trends.contains(where: { $0?.warning == true }) {
-            drift = Drift(direction: direction)
+        // The edges drifting now replace the ones before, so a panel too wide to
+        // be clear of both sides still clears once the side that drifted is in.
+        let drifting = trends.indices.filter { trends[$0]?.warning == true }
+        if !drifting.isEmpty {
+            if drift == nil { drift = Drift(direction: direction, edges: drifting) } else { drift?.edges = drifting }
         }
-        return holdingDrift(clear: gaps.min()! > 2 * Self.margin, toward: direction, at: time)
+        let clear = drift?.edges.allSatisfy { gaps[$0] > 2 * Self.margin } ?? true
+        return holdingDrift(clear: clear, toward: gaps.min()! <= Self.margin ? direction : nil, at: time)
     }
 
     /// The drift warning, if one is being given, until the panel has been `clear`
