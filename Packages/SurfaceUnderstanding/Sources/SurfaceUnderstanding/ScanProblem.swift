@@ -21,22 +21,24 @@ public enum ScanProblem: Hashable, Sendable {
     public var spoken: String {
         switch self {
         case .noPanel:
-            return "I can't see the panel"
+            return "Point at the panel and scan again"
 
         case .scanFailed:
             return "That scan didn't work. Try again"
 
         case .panelCutOff:
-            return "I can see buttons but not the whole panel. Move back a little"
+            // A full-frame scan means the panel's outline wasn't found. The phone
+            // can be too far, too close or at an angle, so no direction is given.
+            return "Show all four corners and scan again"
 
         case .noButtons:
-            return "I can't find any buttons. Point the phone at the control panel"
+            return "No buttons found. Point at the panel"
 
         case .aim(let target, let advice):
             return "I couldn't find \(target). \(advice.spoken)"
 
         case .cantRead(let target):
-            return "I think I see \(target), but I can't read it. Hold still and scan again"
+            return "Can't read \(target). Hold still and scan again"
 
         case .notOnPanel(let target):
             return "I couldn't find \(target) on this panel"

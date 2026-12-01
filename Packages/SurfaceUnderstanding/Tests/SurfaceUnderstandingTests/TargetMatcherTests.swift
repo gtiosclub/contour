@@ -39,6 +39,14 @@ func numberWordResolves() throws {
     #expect(TargetMatcher().match("add thirty seconds", in: map)?.button.id == target.id)
 }
 
+@Test("\"zero\" finds the 0 key, not the 8 above it")
+func zeroFindsZeroKey() {
+    let eight = SurfaceMap.Button(label: "8", bounds: PanelRect(x: 0.4, y: 0.7, width: 0.1, height: 0.08), confidence: 0.9)
+    let zero = SurfaceMap.Button(label: "0", bounds: PanelRect(x: 0.4, y: 0.8, width: 0.1, height: 0.08), confidence: 0.9)
+    let map = SurfaceMap(buttons: [eight, zero], confidence: 0.9)
+    #expect(TargetMatcher().match("zero", in: map)?.button.id == zero.id)
+}
+
 @Test("a control that isn't on the panel returns nil")
 func missingControlReturnsNil() {
     let map = MockSurfaceMaps.microwave

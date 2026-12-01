@@ -31,7 +31,7 @@ struct ProductionTrackingTests {
         } else {
             #expect(sample.featureDiagnostics != nil)
             #expect(sample.registrationError == nil)
-            if method == .hybrid {
+            if method.usesHybridAlignment {
                 #expect(sample.hybridDiagnostics?.source == (sample.panelQuad == nil ? .unavailable : .visual))
                 #expect(sample.hybridDiagnostics?.calibrationReady == false)
             }
@@ -39,7 +39,7 @@ struct ProductionTrackingTests {
         await session.stop()
     }
 
-    @Test("The phone pipeline installs hybrid and a real factory rather than the baseline Vision-only factory")
+    @Test("The phone pipeline defaults to the original hybrid when world tracking is available")
     func phoneDefaults() async throws {
         let camera = CameraService(worldTracking: true)
         let pipeline = ContourPipeline.live(camera: camera)

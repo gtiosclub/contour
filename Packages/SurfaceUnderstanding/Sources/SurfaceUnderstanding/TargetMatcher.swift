@@ -82,7 +82,7 @@ public struct TargetMatcher: Sendable {
         "add30": "add30", "+30": "add30", "addthirty": "add30", "+thirty": "add30",
         "add30sec": "add30", "add30seconds": "add30", "addthirtyseconds": "add30",
         // ===== Numbers to Digits =====
-        "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+        "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
         "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
         "thirty": "30",
         // ===== Add One Minute =====

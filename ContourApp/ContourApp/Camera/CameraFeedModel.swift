@@ -9,6 +9,7 @@ struct GuidanceTargetFrame {
     struct Marker {
         let sessionID: UInt64
         let corners: [ImagePoint]
+        let fingertip: ImagePoint?
         let title: String
     }
 
@@ -30,7 +31,10 @@ struct GuidanceTargetFrame {
         guard corners.count == 4, corners.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
         cameraFrame = sample.cameraFrame
         let name = target.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        marker = Marker(sessionID: sessionID, corners: corners,
+        let fingertip = sample.imageFingertip.flatMap { point in
+            (0...1).contains(point.x) && (0...1).contains(point.y) ? point : nil
+        }
+        marker = Marker(sessionID: sessionID, corners: corners, fingertip: fingertip,
                         title: name.isEmpty ? "Unlabelled button" : name)
     }
 }

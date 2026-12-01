@@ -70,6 +70,7 @@ typedef struct {
     float ratioTest;                  // best / second-best must be below (0.75)
     int32_t mutualMatching;           // nonzero: keep only cross-checked matches (1)
     float ransacThreshold;            // processing pixels (2.5)
+    int32_t useMAGSAC;                // nonzero: use USAC_MAGSAC
     int32_t minInliers;               // (20)
     float minInlierRatio;             // inliers / ratio-and-mutual matches (0.45)
     float minCoverage;                // inlier hull area / reference panel area (0.12)

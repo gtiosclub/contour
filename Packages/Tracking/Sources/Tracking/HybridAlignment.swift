@@ -116,6 +116,8 @@ public struct HybridAlignment: PanelAlignmentPolicy {
         /// honest correction costs more here than accepting a slightly noisy one.
         public var correctedRMS = 0.025
         public var correctedCornerError = 0.04
+        /// Require agreement at measured visual landmarks as well as the quad.
+        public var verifyLandmarkAgreement = false
 
         /// Share of the stored corners kept when correcting. Corrections are
         /// deliberately slow: competing image estimates would otherwise make the
@@ -125,6 +127,7 @@ public struct HybridAlignment: PanelAlignmentPolicy {
         /// Confidence reported for a position that came from prediction rather
         /// than from seeing the panel. Below the strong-visual gate by design.
         public var worldConfidence = 0.55
+        public var maximumPredictionAge: TimeInterval?
 
         /// How long a verified prediction may continue while a visual match
         /// disagrees with it. Long enough to ride out a reflection, short enough
@@ -206,6 +209,18 @@ public struct HybridAlignment: PanelAlignmentPolicy {
     public init(thresholds: Thresholds = Thresholds(), limits: WorldGeometryLimits = WorldGeometryLimits()) {
         self.thresholds = thresholds
         self.limits = limits
+    }
+
+    /// Use recent world geometry to guide visual search. The result is a hint,
+    /// and may include corners outside the captured image.
+    func searchPrediction(for frame: CameraFrame) -> PanelQuad? {
+        guard let model, let world = frame.world, world.normalTracking,
+              world.sessionID == model.sessionID, !predictionPaused, conflicts.isEmpty,
+              let verifiedAt,
+              (0...(thresholds.maximumPredictionAge ?? 0.7)).contains(frame.timestamp.timeIntervalSince(verifiedAt)) else { return nil }
+        var searchLimits = limits
+        searchLimits.imageBounds = -2...3
+        return try? PanelWorldGeometry(snapshot: world, limits: searchLimits).quad(for: model.corners)
     }
 
     // MARK: Update
@@ -305,7 +320,8 @@ public struct HybridAlignment: PanelAlignmentPolicy {
             lastCornerError = cornerError
             lastRMS = rms
 
-            if let rms, cornerError <= thresholds.correctedCornerError, rms <= thresholds.correctedRMS {
+            if let rms, cornerError <= thresholds.correctedCornerError, rms <= thresholds.correctedRMS,
+               measuredLandmarksAgree(visual, with: projected) {
                 return correct(model: &model, towards: quad, visual: visual, geometry: geometry,
                                fallback: projected, at: now)
             }
@@ -314,17 +330,35 @@ public struct HybridAlignment: PanelAlignmentPolicy {
 
         // Nothing to correct from this frame: predict, if prediction is allowed.
         noteRestoreRequest(at: now)
-        if predictionPaused || graceExpired(at: now) {
+        if predictionPaused || graceExpired(at: now) || verificationExpired(at: now) {
             predictionPaused = true
             return reacquiring(visual, message: "Waiting to see the panel again")
         }
         guard let projected else {
             // Never hand back the last screen position instead: a projection
-            // that fails means we do not know where the panel is now.
+            // that fails means we do not know where the panel is now. Close up,
+            // though, the model's corners spill past the frame while the camera
+            // still sees the panel clearly, so a strong 2D match of this frame
+            // is passed through, as when prediction is paused. A weak one isn't.
+            if visual.quad != nil, visual.confidence >= thresholds.strongVisualConfidence {
+                return report(visual, mode: .reacquiring, message: "Panel not projectable from here")
+            }
             return unavailable(visual, message: "Panel not projectable from here")
         }
         return accepted(projected, confidence: thresholds.worldConfidence, from: visual,
                         source: .world, mode: .predicted, message: "AR prediction")
+    }
+
+    private func measuredLandmarksAgree(_ visual: PanelObservation, with projected: PanelQuad) -> Bool {
+        guard thresholds.verifyLandmarkAgreement, let features = visual.featureDiagnostics,
+              !features.referenceInlierPoints.isEmpty else { return true }
+        guard let projection = try? PanelHomography(quad: projected) else { return false }
+        let pairs = zip(features.referenceInlierPoints, features.inlierPoints)
+        let errors = pairs.compactMap { panel, live in
+            projection.imagePoint(for: panel).map { hypot($0.x - live.x, $0.y - live.y) }
+        }.sorted()
+        guard errors.count == features.inlierPoints.count else { return false }
+        return errors[errors.count * 3 / 4] <= thresholds.correctedRMS
     }
 
     /// Nudge the stored corners towards what the camera just saw, then project
@@ -362,7 +396,7 @@ public struct HybridAlignment: PanelAlignmentPolicy {
         _ visual: PanelObservation, fallback: PanelQuad, at now: Date
     ) -> PanelObservation {
         noteRestoreRequest(at: now)
-        guard !predictionPaused, !graceExpired(at: now) else {
+        guard !predictionPaused, !graceExpired(at: now), !verificationExpired(at: now) else {
             return unavailable(visual, message: "Correction rejected: waiting for valid verification")
         }
         return accepted(fallback, confidence: thresholds.worldConfidence, from: visual,
@@ -387,7 +421,7 @@ public struct HybridAlignment: PanelAlignmentPolicy {
             return report(visual, mode: .visual, message: "Realigning from 2D", reposition: reason)
         }
 
-        if !predictionPaused, !graceExpired(at: now) {
+        if !predictionPaused, !graceExpired(at: now), !verificationExpired(at: now) {
             // Brief grace: keep the verified prediction rather than jumping to a
             // displaced match. This is the reflection case.
             return accepted(projected, confidence: thresholds.worldConfidence, from: visual,
@@ -403,6 +437,11 @@ public struct HybridAlignment: PanelAlignmentPolicy {
     }
 
     // MARK: Fusion state
+
+    private func verificationExpired(at now: Date) -> Bool {
+        guard let limit = thresholds.maximumPredictionAge, let verifiedAt else { return false }
+        return now.timeIntervalSince(verifiedAt) >= limit
+    }
 
     /// Grace runs from the first conflict, so it expires even if further matches
     /// stop arriving.

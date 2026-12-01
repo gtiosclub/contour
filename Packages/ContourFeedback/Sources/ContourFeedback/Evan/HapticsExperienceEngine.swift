@@ -314,10 +314,12 @@ public final class HapticsExperienceEngine {
         engine.isAutoShutdownEnabled = false
         let id = UUID()
         sessionID = id
-        engine.resetHandler = { [weak self] in
+        // @Sendable: Core Haptics calls these on its own queue. Without it, Swift 6
+        // infers this class's main actor for the closure and traps when it runs.
+        engine.resetHandler = { @Sendable [weak self] in
             Task { @MainActor in self?.interrupted(session: id) }
         }
-        engine.stoppedHandler = { [weak self] reason in
+        engine.stoppedHandler = { @Sendable [weak self] reason in
             Task { @MainActor in self?.interrupted(session: id, reason: String(describing: reason)) }
         }
         try engine.start()
@@ -355,7 +357,8 @@ public final class HapticsExperienceEngine {
             player.loopEnabled = true
             player.loopEnd = 30
             player.isMuted = false
-            player.completionHandler = { [weak self] error in
+            // @Sendable: called on Core Haptics' queue, not the main actor.
+            player.completionHandler = { @Sendable [weak self] error in
                 Task { @MainActor in
                     guard let self, self.continuousID == id, self.isRunning else { return }
                     self.stop()

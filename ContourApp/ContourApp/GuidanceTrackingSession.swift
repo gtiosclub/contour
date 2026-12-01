@@ -54,9 +54,24 @@ enum GuidanceSessionFactories {
         switch method {
         case .vision: tracker = PanelTracker()
         case .features: tracker = FeaturePanelTracker(options: options)
+        case .guidedHybrid:
+            tracker = HybridPanelTracker(visual: FeaturePanelTracker(options: options), guidedSearch: true,
+                                         makeAlignment: { experimentalAlignment() })
+        case .magsacHybrid:
+            var experiment = options
+            experiment.useMAGSAC = true
+            tracker = HybridPanelTracker(visual: FeaturePanelTracker(options: experiment), guidedSearch: true,
+                                         makeAlignment: { experimentalAlignment() })
         case .hybrid: tracker = HybridPanelTracker(visual: FeaturePanelTracker(options: options))
         }
         return LiveTrackingSource(camera: camera, panelTracker: tracker, onSample: onSample)
+    }
+
+    private nonisolated static func experimentalAlignment() -> HybridAlignment {
+        var thresholds = HybridAlignment.Thresholds()
+        thresholds.verifyLandmarkAgreement = true
+        thresholds.maximumPredictionAge = 0.5
+        return HybridAlignment(thresholds: thresholds)
     }
 
     static let production: GuidanceSessionFactory = { camera, method, options, onSample in

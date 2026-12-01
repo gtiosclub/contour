@@ -332,7 +332,8 @@ CFTStatus matchFrame(CFTTracker &tracker, const cv::Mat &frame, CFTMatchResult &
     if (result.matchCount < config.minInliers) return lost(result, CFT_LOSS_TOO_FEW_MATCHES);
 
     std::vector<uchar> mask;
-    cv::Mat homography = cv::findHomography(referencePoints, livePoints, cv::RANSAC,
+    cv::Mat homography = cv::findHomography(referencePoints, livePoints,
+                                            config.useMAGSAC ? cv::USAC_MAGSAC : cv::RANSAC,
                                             config.ransacThreshold, mask, 2000, 0.995);
     if (homography.empty() || homography.type() != CV_64F || !cv::checkRange(homography)) {
         return lost(result, CFT_LOSS_NO_HOMOGRAPHY);
@@ -420,6 +421,7 @@ void cft_default_config(CFTConfig *config) {
         .ratioTest = 0.75f,
         .mutualMatching = 1,
         .ransacThreshold = 2.5f,
+        .useMAGSAC = 0,
         .minInliers = 20,
         .minInlierRatio = 0.45f,
         .minCoverage = 0.12f,

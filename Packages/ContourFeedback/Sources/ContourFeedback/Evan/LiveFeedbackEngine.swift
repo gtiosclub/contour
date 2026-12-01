@@ -22,11 +22,16 @@ public final class LiveFeedbackEngine: FeedbackEngine {
     @ObservationIgnored private var receivedAt: ContinuousClock.Instant?
     private var direction = ExperienceDirectionInstruction()
     private var current: GuidanceState?
+    private var panelDriftWarning: String?
+    private var panelLossWarning: String?
     public private(set) var audioEnabled = true
     public private(set) var voiceEnabled = true
     public private(set) var hapticsEnabled = true
     public private(set) var didReachTarget = false
     public private(set) var instructionText = "Press Start to begin."
+    /// Whether arrival says "Target reached." A caller that says what to do next
+    /// itself turns this off; the chime and the success haptic still play.
+    public var speaksArrival = true
 
     // Read-only references expose channel diagnostics to the test screen.
     public var audio: AudioExperienceEngine { audioOutput }
@@ -42,21 +47,32 @@ public final class LiveFeedbackEngine: FeedbackEngine {
     isolated deinit { beatTask?.cancel(); freshnessTask?.cancel() }
 
     public func present(_ state: GuidanceState) async {
+        await present(state, panelDriftWarning: nil, panelLossWarning: nil)
+    }
+
+    public func present(_ state: GuidanceState, panelDriftWarning: String?,
+                        panelLossWarning: String? = nil) async {
         observeLifecycle()
         #if os(iOS)
         guard UIApplication.shared.applicationState == .active else { stop(); return }
         #endif
+        self.panelDriftWarning = panelDriftWarning
         if let outcome = state.outcome {
-            guard current?.outcome != outcome else { return }
+            guard current?.outcome != outcome || self.panelLossWarning != panelLossWarning else { return }
+            self.panelLossWarning = panelLossWarning
             stopPlayback()
             direction = ExperienceDirectionInstruction()
             current = state
             didReachTarget = outcome == .arrived
-            instructionText = outcome == .arrived ? "Target reached." : "Guidance paused."
-            if voiceEnabled, outcome == .arrived || outcome == .lostTracking {
+            instructionText = panelLossWarning ?? (outcome == .arrived ? "Target reached." : "Guidance paused.")
+            if voiceEnabled, (outcome == .arrived && speaksArrival) || outcome == .lostTracking {
                 try? voiceOutput.start()
-                voiceOutput.update(outcome == .arrived ? .arrived : .paused,
-                                   distance: 0, at: ProcessInfo.processInfo.systemUptime)
+                if let panelLossWarning {
+                    voiceOutput.speakPanelWarning(panelLossWarning)
+                } else {
+                    voiceOutput.update(outcome == .arrived ? .arrived : .paused,
+                                       distance: 0, at: ProcessInfo.processInfo.systemUptime)
+                }
             }
             if outcome == .arrived {
                 if audioEnabled { try? audioOutput.playSuccess() }
@@ -64,6 +80,24 @@ public final class LiveFeedbackEngine: FeedbackEngine {
             } else if hapticsEnabled {
                 // Preserve existing non-arrival signals until the outcome lane replaces them.
                 outcomePlayer.play(OutcomeAnnouncer().presentation(for: outcome).haptics)
+            }
+            return
+        }
+        if state.vector == nil, let panelDriftWarning {
+            if current?.outcome != nil { stopPlayback(); direction = ExperienceDirectionInstruction() }
+            current = state
+            self.panelLossWarning = nil
+            didReachTarget = false
+            instructionText = panelDriftWarning
+            beatTask?.cancel()
+            beatTask = nil
+            audioOutput.stop()
+            hapticOutput.stop()
+            receivedAt = .now
+            startFreshnessWatch()
+            if voiceEnabled {
+                try? voiceOutput.start()
+                voiceOutput.updatePanelDriftWarning(panelDriftWarning, at: ProcessInfo.processInfo.systemUptime)
             }
             return
         }
@@ -76,6 +110,7 @@ public final class LiveFeedbackEngine: FeedbackEngine {
         }
         if current?.outcome != nil { stopPlayback(); direction = ExperienceDirectionInstruction() }
         current = state
+        self.panelLossWarning = nil
         receivedAt = .now
         startFreshnessWatch()
         didReachTarget = false
@@ -84,9 +119,10 @@ public final class LiveFeedbackEngine: FeedbackEngine {
     }
 
     /// Disabled channels stop immediately; enabled channels use only current guidance.
-    public func setChannels(audio: Bool, voice: Bool, haptics: Bool, intensity: Double = 0.85) {
+    public func setChannels(audio: Bool, voice: Bool, haptics: Bool, intensity: Double = 0.85, voiceRate: Float = 1) {
         audioEnabled = audio
         voiceEnabled = voice
+        voiceOutput.playbackRate = voiceRate
         hapticsEnabled = haptics
         hapticOutput.setIntensity(intensity)
         if !audio { audioOutput.stop() }
@@ -99,23 +135,38 @@ public final class LiveFeedbackEngine: FeedbackEngine {
         if !audio && !voice && !haptics { beatTask?.cancel(); beatTask = nil }
     }
 
+    /// Pause spatial feedback without cutting off the short cue already playing.
+    /// New instructions come from fresh tracking when the gap ends.
+    public func quietForTrackingGap() {
+        stopSpatialPlayback()
+        voiceOutput.beginTrackingGap()
+        current = nil
+        didReachTarget = false
+    }
+
     /// Idempotent session cleanup. A later present must supply fresh guidance.
     public func stop() {
         stopPlayback()
         current = nil
+        panelDriftWarning = nil
+        panelLossWarning = nil
         direction = ExperienceDirectionInstruction()
         didReachTarget = false
         instructionText = "Press Start to begin."
     }
 
     private func stopPlayback() {
+        stopSpatialPlayback()
+        voiceOutput.stop()
+    }
+
+    private func stopSpatialPlayback() {
         beatTask?.cancel()
         beatTask = nil
         freshnessTask?.cancel()
         freshnessTask = nil
         receivedAt = nil
         audioOutput.stop()
-        voiceOutput.stop()
         hapticOutput.stop()
         outcomePlayer.stop()
     }
@@ -125,6 +176,8 @@ public final class LiveFeedbackEngine: FeedbackEngine {
             beatTask?.cancel()
             beatTask = nil
             audioOutput.stop()
+            // The arrival hold outranks a drift warning, on screen and out loud:
+            // the voice cuts one that's playing to say Stop.
             if voiceEnabled {
                 try? voiceOutput.start()
                 voiceOutput.update(.holding, distance: 0, at: ProcessInfo.processInfo.systemUptime)
@@ -135,10 +188,14 @@ public final class LiveFeedbackEngine: FeedbackEngine {
         }
         let now = ProcessInfo.processInfo.systemUptime
         direction.update(vector, at: now)
-        instructionText = direction.text
+        // The panel is still tracked while it drifts, so the finger keeps its
+        // direction, on screen and in the clips, beat and haptics, with the
+        // warning under it.
+        instructionText = [direction.text, panelDriftWarning].compactMap { $0 }.joined(separator: "\n")
         if voiceEnabled {
             try? voiceOutput.start()
-            voiceOutput.update(direction.voiceGuidance, distance: vector.normalizedDistance, at: now)
+            voiceOutput.update(direction.voiceGuidance, distance: vector.normalizedDistance, at: now,
+                               panelDriftWarning: panelDriftWarning)
         }
         if audioEnabled { try? audioOutput.start(distance: vector.normalizedDistance, externallyClocked: true) }
         if hapticsEnabled { hapticOutput.start(distance: vector.normalizedDistance, externallyClocked: true) }
@@ -170,7 +227,9 @@ public final class LiveFeedbackEngine: FeedbackEngine {
         return true
     }
 
-    /// Silence stale tracking without ever treating elapsed time as arrival.
+    /// Silence stale tracking without ever treating elapsed time as arrival. A stall
+    /// the arrival hold rides out doesn't stop it, or the hold would start its Stop
+    /// and contact tap over when the next frame comes.
     private func startFreshnessWatch() {
         guard freshnessTask == nil else { return }
         freshnessTask = Task { @MainActor [weak self] in
@@ -184,7 +243,7 @@ public final class LiveFeedbackEngine: FeedbackEngine {
     @discardableResult
     func expireStaleGuidance(at now: ContinuousClock.Instant) -> Bool {
         guard let receivedAt else { return true }
-        guard receivedAt.duration(to: now) >= GuidanceArrivalHold.maximumSampleGap else { return false }
+        guard receivedAt.duration(to: now) >= GuidanceArrivalHold.maximumDropout else { return false }
         stop()
         instructionText = "Guidance paused."
         return true

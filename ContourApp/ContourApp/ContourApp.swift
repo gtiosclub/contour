@@ -10,6 +10,7 @@
 //  in first.
 //
 
+import SurfaceUnderstanding
 import SwiftUI
 
 @main
@@ -20,6 +21,9 @@ struct ContourApp: App {
     @State private var pipeline: ContourPipeline
 
     init() {
+        DebugTrace.launch()
+        // Registers the bundled typeface before any text is drawn.
+        _ = ContourFont.isAvailable
         let camera = CameraService(worldTracking: true)
         _camera = State(initialValue: camera)
         // On a phone everything runs for real on the camera. The simulator has
@@ -28,12 +32,15 @@ struct ContourApp: App {
         _pipeline = State(initialValue: .mock())
         #else
         _pipeline = State(initialValue: .live(camera: camera))
+        // Loads the text model now, so a scan doesn't have to. Nothing waits on it.
+        LabelReader.warmUp()
         #endif
     }
 
     var body: some Scene {
         WindowGroup {
             ContentView(pipeline: pipeline, camera: camera)
+                .font(.contour(.body))
         }
     }
 }

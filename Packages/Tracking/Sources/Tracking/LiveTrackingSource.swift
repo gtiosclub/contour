@@ -122,6 +122,7 @@ private actor Engine {
     private var smoothed: PanelPoint?
     private var initializationFailure: PanelTrackingError?
     private var sampleQuad: PanelQuad?
+    private var visibilityQuad: PanelQuad?
     private var sampleTip: ImagePoint?
     private var sampleAssessment: TrackingAssessment?
     private var panelStatus: PanelObservation.Status?
@@ -230,7 +231,8 @@ private actor Engine {
     }
 
     private func clearEvidence() {
-        sampleQuad = nil; sampleTip = nil; sampleAssessment = nil
+        sampleQuad = nil
+        visibilityQuad = nil; sampleTip = nil; sampleAssessment = nil
         panelStatus = nil; featureDiagnostics = nil; hybridDiagnostics = nil
     }
 
@@ -252,6 +254,7 @@ private actor Engine {
         guard runGeneration == run, !Task.isCancelled else { throw CancellationError() }
         let session = generation
         sampleQuad = nil
+        visibilityQuad = nil
         sampleTip = nil
         sampleAssessment = nil
         panelStatus = nil; featureDiagnostics = nil; hybridDiagnostics = nil
@@ -261,7 +264,8 @@ private actor Engine {
         onSample?(LiveTrackingSample(cameraFrame: frame, frame: result,
             panelQuad: sampleQuad, imageFingertip: sampleTip, assessment: sampleAssessment,
             registrationError: initializationFailure, panelStatus: panelStatus,
-            featureDiagnostics: featureDiagnostics, hybridDiagnostics: hybridDiagnostics))
+            featureDiagnostics: featureDiagnostics, hybridDiagnostics: hybridDiagnostics,
+            visibilityQuad: visibilityQuad))
         return result
     }
 
@@ -299,6 +303,7 @@ private actor Engine {
             return lost(frame)
         }
         guard generation == frameGeneration, !Task.isCancelled else { return .lost(at: frame.timestamp) }
+        visibilityQuad = observation.quad ?? observation.visibilityProjection
         panelStatus = observation.status
         featureDiagnostics = observation.featureDiagnostics
         hybridDiagnostics = observation.hybridDiagnostics

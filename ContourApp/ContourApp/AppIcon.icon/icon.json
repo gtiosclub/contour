@@ -1,0 +1,55 @@
+{
+  "fill" : {
+    "solid" : "srgb:0.18039,0.18039,0.18039,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "dot.png",
+          "name" : "dot"
+        }
+      ],
+      "name" : "Dot",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.35
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.5
+      }
+    },
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "brackets.png",
+          "name" : "brackets"
+        },
+        {
+          "glass" : true,
+          "image-name" : "wordmark.png",
+          "name" : "wordmark"
+        }
+      ],
+      "name" : "Symbol and wordmark",
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.2
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.5
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "iOS"
+    ]
+  }
+}

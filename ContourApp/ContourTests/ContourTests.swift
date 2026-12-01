@@ -136,7 +136,7 @@ struct PipelineWiringTests {
         #expect(await engine.received.isEmpty)
     }
 
-    @Test("a brief tracking loss isn't announced, a longer one is announced once")
+    @Test("A loss under 300 ms changes nothing; a longer one goes quiet, then is announced once")
     func lossIsDebounced() async throws {
         let engine = PrintingFeedbackEngine(isPrinting: false)
         let start = Date(timeIntervalSince1970: 1_000)
@@ -148,35 +148,45 @@ struct PipelineWiringTests {
                                            confidence: 1),
                           trackingQuality: .good)
         }
-        // Lost for 0.1 s (a blur), back, then lost for 0.5 s.
+        // Lost for 0.1 s (a hand passing over), back, then lost for 0.5 s with
+        // one sighting after it went quiet, which doesn't end that loss.
         let frames = [good(0), .lost(at: at(0.05)), .lost(at: at(0.15)), good(0.2),
-                      .lost(at: at(0.3)), .lost(at: at(0.5)), .lost(at: at(0.7)), .lost(at: at(0.8))]
+                      .lost(at: at(0.3)), .lost(at: at(0.5)), .lost(at: at(0.65)), good(0.68),
+                      .lost(at: at(0.7)), .lost(at: at(0.8))]
         let epoch = ContinuousClock.now
-        let offsets = [0, 50, 150, 200, 300, 500, 700, 800]
+        let offsets = [0, 50, 150, 200, 300, 500, 650, 680, 700, 800]
         var index = 0
-        let pipeline = ContourPipeline(
+        // The status line's gap as each frame comes in, before it's handled.
+        var gaps: [String?] = []
+        var pipeline: ContourPipeline?
+        pipeline = ContourPipeline(
             surfaceUnderstanding: MockSurfaceUnderstanding(),
             tracking: ScriptedFrames(script: frames),
             feedback: engine,
             liveComponents: [],
             guidanceNow: {
+                gaps.append(pipeline?.guidanceGap)
                 defer { index += 1 }
                 return epoch.advanced(by: .milliseconds(offsets[index]))
             }
         )
 
-        await pipeline.guide(to: MockSurfaceMaps.microwaveStartButton)
+        await pipeline?.guide(to: MockSurfaceMaps.microwaveStartButton)
 
         #expect(await engine.outcomes == [.lostTracking])
         let received = await engine.received
-        // One-shot loss playback must not be cancelled by the next lost frame.
-        // The final empty state belongs to session cleanup after the stream ends.
-        try #require(received.count == 8)
-        for index in [1, 2, 4, 5, 7] {
-            #expect(received[index].vector == nil && received[index].outcome == nil)
-        }
-        #expect(received[0].vector != nil && received[3].vector != nil)
-        #expect(received[6].outcome == .lostTracking)
+        // Nothing is presented while a loss is under 300 ms, so what was playing
+        // goes on. It goes quiet once, and the sighting after that presents
+        // nothing. One-shot loss playback must not be cancelled by the next lost
+        // frame. The final empty state belongs to session cleanup.
+        try #require(received.count == 5)
+        #expect(received[0].vector != nil && received[1].vector != nil)
+        #expect(received[2].vector == nil && received[2].outcome == nil)
+        #expect(received[3].outcome == .lostTracking)
+        #expect(received[4].vector == nil && received[4].outcome == nil)
+        // "Panel lost." shows only with the announcement, at 400 ms.
+        #expect(gaps == [nil, nil, nil, nil, nil, nil, nil, nil, nil, ContourPipeline.panelLost])
+        #expect(pipeline?.guidanceGap == ContourPipeline.panelLost)
     }
 
     @Test("Usable AR prediction guides normally and a missing finger stays quiet")
@@ -206,23 +216,32 @@ struct PipelineWiringTests {
     func lossCannotOutliveSession(replace: Bool, announceBeforeStop: Bool) async throws {
         let source = ControlledFrames()
         let engine = LossFeedback()
-        let clock = LossTestClock()
+        // One reading per frame handled: the good frame, a lost frame that is
+        // ridden out, one 399 ms later that goes quiet, and one at 500 ms.
+        let epoch = ContinuousClock.now
+        let offsets = [0, 100, 499, 600]
+        var reads = 0
         let pipeline = ContourPipeline(surfaceUnderstanding: MockSurfaceUnderstanding(),
             tracking: source, feedback: engine, liveComponents: [],
-            guidanceNow: { clock.now })
+            guidanceNow: {
+                defer { reads += 1 }
+                return epoch.advanced(by: .milliseconds(offsets[min(reads, offsets.count - 1)]))
+            })
         let guiding = Task { await pipeline.guide(to: MockSurfaceMaps.microwaveStartButton) }
         await source.waitForSubscription()
         source.send(TrackingFrame(timestamp: Date(), fingertip: PanelPoint(x: 0.1, y: 0.1),
             panel: PanelPose(column0: SIMD4(1,0,0,0), column1: SIMD4(0,1,0,0),
                 column2: SIMD4(0,0,1,0), column3: SIMD4(0,0,0,1), confidence: 1), trackingQuality: .good))
         await engine.waitForCount(1)
-        clock.offset = .milliseconds(100)
+        // The first lost frame presents nothing; the second, 399 ms on, is quiet.
+        source.send(.lost(at: Date()))
         source.send(.lost(at: Date()))
         await engine.waitForCount(2)
+        #expect(pipeline.guidanceGap == nil, "Going quiet leaves the status line alone")
         if announceBeforeStop {
-            clock.offset = .milliseconds(500)
             source.send(.lost(at: Date()))
             await engine.waitForCount(3)
+            #expect(pipeline.guidanceGap == ContourPipeline.panelLost)
         }
         if replace {
             let photo = PanelPhoto(data: Data(), pixelSize: PixelSize(width: 100, height: 100), timestamp: Date())
@@ -233,7 +252,6 @@ struct PipelineWiringTests {
             await pipeline.stopGuidance()
         }
         await guiding.value
-        clock.offset = .seconds(2)
         source.send(.lost(at: Date()))
         source.finish()
         let received = await engine.received
@@ -266,19 +284,39 @@ struct PipelineWiringTests {
         #expect(await engine.outcomes == [.arrived])
     }
 
-    @Test("Missing finger, retreat, loss and low confidence restart a pending hold", arguments: [0, 1, 2, 3])
+    @Test("Retreat, loss and low confidence restart a pending hold", arguments: [0, 1, 2])
     func holdCancellation(reason: Int) async {
         let engine = PrintingFeedbackEngine(isPrinting: false)
         let epoch = ContinuousClock.now
         var tick = 0
         let interrupted: TrackingFrame
         switch reason {
-        case 0: interrupted = targetFrame(fingertip: nil)
-        case 1: interrupted = targetFrame(fingertip: PanelPoint(x: 0, y: 0))
-        case 2: interrupted = .lost(at: Date())
+        case 0: interrupted = targetFrame(fingertip: PanelPoint(x: 0, y: 0))
+        case 1: interrupted = .lost(at: Date())
         default: interrupted = targetFrame(confidence: 0.1)
         }
         let script = (0..<11).map { _ in targetFrame() } + [interrupted]
+            + (0..<16).map { _ in targetFrame() }
+        let pipeline = ContourPipeline(surfaceUnderstanding: MockSurfaceUnderstanding(),
+            tracking: ScriptedFrames(script: script), feedback: engine, liveComponents: [], guidanceNow: {
+                defer { tick += 1 }
+                return epoch.advanced(by: .milliseconds(tick * 100))
+            })
+        await pipeline.guide(to: MockSurfaceMaps.microwaveStartButton)
+        let received = await engine.received
+        // A lost frame under 300 ms presents nothing, so Stop. Hold here. plays on.
+        #expect(received.count == (reason == 1 ? 25 : 26))
+        #expect(reason != 1 || received.allSatisfy { $0.vector == .onTarget })
+        #expect(received.last?.outcome == .arrived)
+        #expect(received.dropLast().allSatisfy { $0.outcome != .arrived })
+    }
+
+    @Test("A frame that missed the finger keeps a pending hold, and keeps it on target")
+    func missedFingerKeepsTheHold() async {
+        let engine = PrintingFeedbackEngine(isPrinting: false)
+        let epoch = ContinuousClock.now
+        var tick = 0
+        let script = (0..<11).map { _ in targetFrame() } + [targetFrame(fingertip: nil)]
             + (0..<14).map { _ in targetFrame() }
         let pipeline = ContourPipeline(surfaceUnderstanding: MockSurfaceUnderstanding(),
             tracking: ScriptedFrames(script: script), feedback: engine, liveComponents: [], guidanceNow: {
@@ -287,9 +325,10 @@ struct PipelineWiringTests {
             })
         await pipeline.guide(to: MockSurfaceMaps.microwaveStartButton)
         let received = await engine.received
-        #expect(received.count == 26)
-        #expect(received.last?.outcome == .arrived)
-        #expect(received.dropLast().allSatisfy { $0.outcome != .arrived })
+        // Arrival at 1.3 s, the first target frame past 1.25 s, not 1.25 s after the miss.
+        #expect(received.count == 14)
+        #expect(received.dropLast().allSatisfy { $0.vector == .onTarget && $0.outcome == nil })
+        #expect(await engine.outcomes == [.arrived])
     }
 
     @Test("Stop, replacement and interruption cancel a pending hold", arguments: [0, 1, 2])
@@ -330,6 +369,31 @@ struct PipelineWiringTests {
         #expect(engine.didReachTarget)
         await pipeline.stopGuidance()
         #expect(!engine.didReachTarget)
+    }
+
+    @Test("A finger resting on the neighbouring key never confirms arrival", arguments: [false, true])
+    func neighbourKeyDoesNotArrive(onTarget: Bool) async throws {
+        // 8 above 0 with centres 0.045 apart: closer than MockGuidance's 0.05
+        // arrival radius, like the rows of a real keypad.
+        let eight = SurfaceMap.Button(label: "8", bounds: PanelRect(x: 0.45, y: 0.50, width: 0.06, height: 0.04), confidence: 1)
+        let zero = SurfaceMap.Button(label: "0", bounds: PanelRect(x: 0.45, y: 0.545, width: 0.06, height: 0.04), confidence: 1)
+        let photo = PanelPhoto(data: Data(), pixelSize: PixelSize(width: 100, height: 100), timestamp: Date())
+        let reference = try PanelReference(photo: photo, detection: PanelDetection(
+            referencePhotoID: photo.id, quad: .fullFrame, map: SurfaceMap(buttons: [eight, zero], confidence: 1)))
+        let fingertip = onTarget ? zero.bounds.center : eight.bounds.center
+        let engine = PrintingFeedbackEngine(isPrinting: false)
+        let epoch = ContinuousClock.now
+        var tick = 0
+        let pipeline = ContourPipeline(surfaceUnderstanding: MockSurfaceUnderstanding(),
+            tracking: ScriptedFrames(script: (0..<16).map { _ in targetFrame(fingertip: fingertip) }),
+            feedback: engine, liveComponents: [], guidanceNow: {
+                defer { tick += 1 }
+                return epoch.advanced(by: .milliseconds(tick * 100))
+            })
+        await pipeline.replaceReference(with: reference)
+        #expect(pipeline.canGuide)
+        await pipeline.guide(to: zero)
+        #expect(await engine.outcomes == (onTarget ? [.arrived] : []))
     }
 
 }
@@ -417,12 +481,4 @@ private actor LossFeedback: FeedbackEngine {
 // Scripted sessions own no hardware; the app still exercises retirement.
 private extension ScriptedPrediction {
     func stop() async {}
-}
-
-
-@MainActor
-private final class LossTestClock {
-    private let epoch = ContinuousClock.now
-    var offset = Duration.zero
-    var now: ContinuousClock.Instant { epoch.advanced(by: offset) }
 }

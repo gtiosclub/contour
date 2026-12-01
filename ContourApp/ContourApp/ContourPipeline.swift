@@ -55,6 +55,8 @@ final class ContourPipeline {
     private(set) var hybridStatus: HybridTrackingDiagnostics?
     let guidanceStatus = GuidanceStatusDisplay()
     private(set) var guidanceArrived = false
+    /// What's missing while guidance has no direction to give, for the status line.
+    private(set) var guidanceGap: String?
     private(set) var guidancePreviewID: UInt64?
     @ObservationIgnored private(set) var guidanceTargetFrame: GuidanceTargetFrame?
     @ObservationIgnored private var guidanceSamples: GuidanceCameraSamples?
@@ -106,6 +108,9 @@ final class ContourPipeline {
         self.tracking = tracking
         self.feedback = feedback
         self.liveComponents = liveComponents
+        // Remy's panel warnings, in the voice the rest of the app speaks in.
+        // Voice Speed reaches them with the clips' speed, through setChannels.
+        (feedback as? LiveFeedbackEngine)?.voice.speechVoice = { BestVoice.voice }
         observeInterruptions()
     }
 
@@ -159,12 +164,13 @@ final class ContourPipeline {
     /// real factory. Construction errors remain explicit to the caller.
     static func live(camera: any CameraFrameSource, sessionFactory: @escaping GuidanceSessionFactory,
                      method: PanelTrackingMethod = .hybrid,
-                     options: FeatureTrackingOptions = FeatureTrackingOptions()) throws -> ContourPipeline {
+                     options: FeatureTrackingOptions = FeatureTrackingOptions(),
+                     guidanceNow: @escaping @MainActor () -> ContinuousClock.Instant = { .now }) throws -> ContourPipeline {
         let samples = GuidanceCameraSamples()
         let pipeline = ContourPipeline(surfaceUnderstanding: LiveSurfaceUnderstanding(),
             tracking: try sessionFactory(camera, method, options, { samples.set($0) }),
             feedback: LiveFeedbackEngine(), liveComponents: Set(Component.allCases), sessionFactory: sessionFactory,
-            sessionCamera: camera, trackingMethod: method, featureOptions: options)
+            sessionCamera: camera, trackingMethod: method, featureOptions: options, guidanceNow: guidanceNow)
         pipeline.guidanceSamples = samples
         return pipeline
     }
@@ -273,6 +279,7 @@ final class ContourPipeline {
             // Keep the requested mode visible. An unsupported mode or failed
             // factory cannot quietly continue using the old tracker.
             trackingError = error.localizedDescription
+            DebugTrace.log("tracking.error", ["error": trackingError])
             guidanceStatus.reset(to: GuidanceStatusSnapshot(diagnostics: nil, error: trackingError))
         }
     }
@@ -308,18 +315,18 @@ final class ContourPipeline {
         }
     }
 
+    /// The same rules as the camera screen, in `AppLifecycle`: the background, or
+    /// audio taken by a call or Siri, ends guidance. Control Center, the end of an
+    /// interruption and a route change don't.
     private func observeInterruptions() {
-        for name in [UIApplication.willResignActiveNotification, AVAudioSession.interruptionNotification] {
-            NotificationCenter.default.publisher(for: name)
-                .receive(on: RunLoop.main)
-                .sink { [weak self] _ in MainActor.assumeIsolated { self?.interruptGuidance() } }
-                .store(in: &lifecycleObservers)
-        }
-        NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+        NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.interruptGuidance() } }
+            .store(in: &lifecycleObservers)
+        NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: RunLoop.main)
             .sink { [weak self] notification in
-                guard let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                      AVAudioSession.RouteChangeReason(rawValue: reason) == .oldDeviceUnavailable else { return }
+                guard AppLifecycle.audioWasTaken(notification.userInfo) else { return }
                 MainActor.assumeIsolated { self?.interruptGuidance() }
             }
             .store(in: &lifecycleObservers)
@@ -327,6 +334,7 @@ final class ContourPipeline {
 
     /// Invalidate synchronously so an in-flight frame cannot finish an old hold.
     func interruptGuidance() {
+        DebugTrace.log("guidance.interrupt")
         guidanceArrived = false
         generation &+= 1
         let request = generation
@@ -353,19 +361,30 @@ final class ContourPipeline {
     /// guidance policy has an owner. See MockGuidance.swift.
     ///
     /// An outcome is presented once, not on every frame it stays true. Losing
-    /// the panel quiets feedback immediately and is announced after 0.4 s, then guidance
-    /// picks up again when it's back. Arriving ends the session, and any other
-    /// ending stops the vibration.
+    /// the panel for under 0.3 s changes nothing; longer quiets feedback and is
+    /// announced at 0.4 s, then guidance resumes after 150 ms of usable frames.
+    /// A panel out of view counts as lost, and its announcement says which way
+    /// to aim the phone. Arriving ends the session, and so does a panel the
+    /// tracker can't follow at all, which leaves `trackingError` set.
+    /// Any ending but arrival stops the vibration.
     func guide(to target: SurfaceMap.Button) async {
         guidanceArrived = false
-        guard trackingReady else { return }
+        guidanceGap = nil
+        guard trackingReady else {
+            DebugTrace.log("guidance.skip", ["target": target.label, "why": sessionReady ? "retiring" : "trackingNotReady"])
+            return
+        }
         generation &+= 1
         let session = generation
         await cancelGuidance()
         guard generation == session, !Task.isCancelled else { return }
         if let reference = panelReference {
-            guard canGuide, reference.detection.map.buttons.contains(where: { $0.id == target.id }) else { return }
+            guard canGuide, reference.detection.map.buttons.contains(where: { $0.id == target.id }) else {
+                DebugTrace.log("guidance.skip", ["target": target.label, "why": canGuide ? "notOnPanel" : "cannotGuide"])
+                return
+            }
         } else if liveComponents.contains(.tracking) {
+            DebugTrace.log("guidance.skip", ["target": target.label, "why": "noPanel"])
             return
         }
         hybridStatus = nil
@@ -388,6 +407,24 @@ final class ContourPipeline {
         }
     }
 
+    nonisolated static let panelLost = "Panel lost."
+
+    /// PanelVisibilityPolicy's warnings. Directions are the upright camera's.
+    nonisolated static func panelNearEdge(_ direction: PanelVisibilityAlert.Direction) -> String {
+        "Panel near the edge. Aim your phone a little \(direction.rawValue)."
+    }
+
+    nonisolated static func panelOutOfView(_ direction: PanelVisibilityAlert.Direction) -> String {
+        "Panel out of view. Aim your phone \(direction.rawValue)."
+    }
+
+    /// A lost frame has no panel to measure against. A tracked frame with no point
+    /// means the panel is fine and it's the finger that wasn't seen.
+    nonisolated static func gap(in frame: TrackingFrame) -> String? {
+        if frame.trackingQuality == .lost { return panelLost }
+        return frame.fingertip == nil ? "No fingertip seen." : nil
+    }
+
     private func clearGuidancePreview() {
         guidancePreviewID = nil
         guidanceTargetFrame = nil
@@ -403,13 +440,17 @@ final class ContourPipeline {
         var loss = GuidanceLossEpisode()
         var arrivalHold = GuidanceArrivalHold()
         var arrived = false
+        var cannotTrack = false
+        let trace = GuidanceTrace(target: target, method: "\(trackingMethod)", feedback: feedback)
+        var visibility = PanelVisibilityPolicy()
+        var visibilityAlert: PanelVisibilityAlert?
+        var lastVisibilityFrame: Date?
+        // Said in place of "Guidance paused." It keeps the first direction seen
+        // until the panel is back in view.
+        var panelLossWarning: String?
         for await frame in source.frames() {
             if Task.isCancelled || generation != session { break }
-            if let sample = guidanceSamples?.get(), sample.frame.timestamp >= frame.timestamp {
-                guidanceTargetFrame = GuidanceTargetFrame(sample: sample, target: target, sessionID: session)
-            } else {
-                guidanceTargetFrame = nil
-            }
+            let sample = guidanceSamples?.get()
             if let live = source as? any GuidanceTrackingSession {
                 let failure = await live.registrationError()
                 let status = await live.hybridStatus()
@@ -427,24 +468,104 @@ final class ContourPipeline {
                 }
             }
             guidanceStatus.receive(GuidanceStatusSnapshot(diagnostics: hybridStatus, error: trackingError))
+            if trackingError != nil {
+                // The tracker can't follow this panel at all, so every frame from
+                // now on is lost and waiting can't help.
+                cannotTrack = true
+                break
+            }
+            // Where the panel sits in the camera's view, once per tracking sample:
+            // drifting toward an edge, or out of view and which way to aim.
+            let fresh = sample.flatMap { $0.frame.timestamp >= frame.timestamp ? $0 : nil }
+            if let fresh {
+                if fresh.frame.timestamp != lastVisibilityFrame {
+                    lastVisibilityFrame = fresh.frame.timestamp
+                    visibilityAlert = visibility.update(fresh.visibilityQuad, at: fresh.frame.timestamp)
+                    if case let .outOfView(direction) = visibilityAlert {
+                        if panelLossWarning == nil {
+                            panelLossWarning = Self.panelOutOfView(direction)
+                            trace.lossDirection(direction)
+                        }
+                    } else if fresh.visibilityQuad != nil, panelLossWarning != nil {
+                        panelLossWarning = nil
+                        trace.lossDirection(nil)
+                    }
+                }
+            } else {
+                visibilityAlert = visibility.update(nil, at: frame.timestamp)
+            }
+            let drift: PanelVisibilityAlert.Direction? = if case let .drifting(direction) = visibilityAlert {
+                direction
+            } else {
+                nil
+            }
+            trace.drift(drift)
             // MockGuidance's immediate arrival is only a geometric candidate.
-            // This policy is the sole authority that can confirm the dwell.
+            // This policy is the sole authority that can confirm the dwell. A panel
+            // out of view is lost even if the tracker kept a frame, so it's ridden
+            // out, goes quiet and is announced like any other loss.
             let now = guidanceNow()
-            let state = arrivalHold.update(MockGuidance.state(for: frame, target: target), at: now)
-
-            switch loss.update(isUsable: state.outcome != .lostTracking, at: now) {
+            let candidate = panelLossWarning == nil ? arrivalCandidate(for: frame, target: target, trace: trace)
+                : .outcome(.lostTracking, at: frame.timestamp)
+            let state = arrivalHold.update(candidate, at: now)
+            let decision = loss.update(isUsable: state.outcome != .lostTracking, at: now)
+            trace.frame(frame, sample: sample?.frame.timestamp == frame.timestamp ? sample : nil, state: state,
+                        decision: decision, status: hybridStatus, at: now)
+            switch decision {
+            case .ridingOut:
+                // A hand passing over the panel loses it for a few frames. Treat
+                // them as frames that never came, as when the phone is busy:
+                // what's playing and the status line stay as they were. The hold
+                // above has still started over, as for any lost frame.
+                continue
             case .quiet:
-                await feedback.present(GuidanceState(timestamp: frame.timestamp, vector: nil))
+                // Tones and haptics stop; a voice cue already playing finishes and
+                // the status line stays. The preview may keep the last outline on
+                // its original image for its freshness window.
+                arrivalHold.reset()
+                if let liveFeedback = feedback as? LiveFeedbackEngine {
+                    liveFeedback.quietForTrackingGap()
+                } else {
+                    await feedback.present(GuidanceState(timestamp: frame.timestamp, vector: nil))
+                }
                 continue
             case .holdingLoss:
+                // Still lost, or not yet steadily back. Recovery frames don't
+                // count toward the dwell.
+                arrivalHold.reset()
+                // The panel left the view after "Guidance paused." was said, so
+                // say which way to aim. The engine says each warning once.
+                if announced == .lostTracking, let panelLossWarning, let live = feedback as? LiveFeedbackEngine {
+                    await live.present(.outcome(.lostTracking, at: frame.timestamp), panelDriftWarning: nil,
+                                       panelLossWarning: panelLossWarning)
+                    trace.warningSaid(live.voice.panelWarning)
+                }
                 continue
-            case .announceLoss, .resume:
-                break
+            case .announceLoss:
+                guidanceGap = Self.panelLost
+                trace.gap(Self.panelLost)
+            case .resume:
+                let gap = Self.gap(in: frame)
+                if gap != guidanceGap {
+                    guidanceGap = gap
+                    trace.gap(gap)
+                }
+            }
+            if frame.trackingQuality != .lost, panelLossWarning == nil, let fresh {
+                guidanceTargetFrame = GuidanceTargetFrame(sample: fresh, target: target, sessionID: session)
+            } else {
+                guidanceTargetFrame = nil
             }
 
             if let outcome = state.outcome, outcome == announced { continue }
             announced = state.outcome
-            await feedback.present(state)
+            if let live = feedback as? LiveFeedbackEngine {
+                await live.present(state, panelDriftWarning: drift.map(Self.panelNearEdge),
+                                   panelLossWarning: state.outcome == .lostTracking ? panelLossWarning : nil)
+                trace.warningSaid(live.voice.panelWarning)
+            } else {
+                await feedback.present(state)
+            }
             if state.outcome == .arrived {
                 guard generation == session, !Task.isCancelled else { break }
                 arrived = true
@@ -452,7 +573,11 @@ final class ContourPipeline {
                 break
             }
         }
-        if generation == session {
+        trace.end(arrived: arrived, cannotTrack: cannotTrack, error: trackingError, cancelled: Task.isCancelled,
+                  superseded: generation != session)
+        // A registration failure keeps its reason, so the caller can tell why
+        // guidance ended, until the next guidance, Stop or a new panel clears it.
+        if generation == session, !cannotTrack {
             hybridStatus = nil
             trackingError = nil
             guidanceStatus.reset(to: .stopped)
@@ -462,6 +587,22 @@ final class ContourPipeline {
             // running.
             await feedback.present(GuidanceState(timestamp: Date(), vector: nil))
         }
+    }
+
+    /// MockGuidance's arrival candidate, unless another button on the panel is
+    /// nearer the fingertip than `target`. Its zone is measured from the target
+    /// alone and can reach a neighbouring key, so a finger resting on 8 would
+    /// otherwise arrive at 0. A vetoed frame keeps guiding toward the target.
+    private func arrivalCandidate(for frame: TrackingFrame, target: SurfaceMap.Button,
+                                  trace: GuidanceTrace) -> GuidanceState {
+        let candidate = MockGuidance.state(for: frame, target: target)
+        guard candidate.outcome == .arrived, let fingertip = frame.fingertip,
+              let buttons = panelReference?.detection.map.buttons,
+              !GuidanceArrivalNeighbours.targetIsNearest(fingertip, target: target, among: buttons)
+        else { return candidate }
+        trace.veto(target, fingertip: fingertip, buttons: buttons)
+        return MockGuidance.state(fingertip: fingertip, target: target.bounds.center,
+                                  timestamp: frame.timestamp, arrivalRadius: 0)
     }
 }
 

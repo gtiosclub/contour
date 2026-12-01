@@ -4,6 +4,7 @@ import Foundation
 /// Coordinates feature selection with geometry, without sharing a backend
 /// between references or allowing actor reentrancy to reorder visual mutations.
 public actor HybridPanelTracker: PanelTracking {
+    private let guidedSearch: Bool
     private let visual: any CalibratablePanelTracking
     private let makeAlignment: @Sendable () -> any PanelAlignmentPolicy
     private var alignment: any PanelAlignmentPolicy
@@ -14,7 +15,9 @@ public actor HybridPanelTracker: PanelTracking {
     private var selectedCount: Int?
 
     public init(visual: any CalibratablePanelTracking = FeaturePanelTracker(),
+                guidedSearch: Bool = false,
                 makeAlignment: @escaping @Sendable () -> any PanelAlignmentPolicy = { HybridAlignment() }) {
+        self.guidedSearch = guidedSearch
         self.visual = visual
         self.makeAlignment = makeAlignment
         alignment = makeAlignment()
@@ -70,7 +73,14 @@ public actor HybridPanelTracker: PanelTracking {
     private func process(_ frame: CameraFrame, request: UInt64) async throws -> PanelObservation {
         do {
             try check(request)
-            let visualResult = try await visual.track(frame)
+            let prediction = (alignment as? HybridAlignment)?.searchPrediction(for: frame)
+            let visualResult: PanelObservation
+            if guidedSearch, let features = visual as? FeaturePanelTracker,
+               let prediction {
+                visualResult = try await features.track(frame, predictedQuad: prediction)
+            } else {
+                visualResult = try await visual.track(frame)
+            }
             try check(request)
             var policy = alignment
             let wasReady = policy.isCalibrated
@@ -90,6 +100,9 @@ public actor HybridPanelTracker: PanelTracking {
                 try check(request)
             }
             // Policy chooses geometry; matching evidence still describes this frame.
+            if visualResult.quad == nil, result.quad == nil {
+                result.visibilityProjection = prediction
+            }
             result.featureDiagnostics = visualResult.featureDiagnostics
             result.hybridDiagnostics?.stableFeatures = count
             alignment = policy

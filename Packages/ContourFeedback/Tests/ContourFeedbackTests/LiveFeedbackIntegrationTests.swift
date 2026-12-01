@@ -24,6 +24,20 @@ struct LiveFeedbackIntegrationTests {
         #expect(policy.voiceGuidance == .direction(.left, near: false))
     }
 
+    @Test("A little outside the smallest arrival zone still gets a direction")
+    func deadZoneAtTheOval() {
+        // 0.015 panel units right of a key with the floor-sized zone, divided by
+        // the panel diagonal the way MockGuidance reports it.
+        var policy = ExperienceDirectionInstruction()
+        policy.update(state(0.016 / 2.0.squareRoot(), dx: 1, dy: 0).vector!, at: 1)
+        #expect(policy.voiceGuidance == .direction(.right, near: true))
+
+        // Inside it there's nothing left to correct on either axis.
+        var inside = ExperienceDirectionInstruction()
+        inside.update(state(0.009, dx: 1, dy: 0).vector!, at: 1)
+        #expect(inside.voiceGuidance == .slowly)
+    }
+
     @Test("Zero distance alone does not invent arrival")
     func zeroDistance() async {
         let engine = LiveFeedbackEngine()
@@ -37,6 +51,68 @@ struct LiveFeedbackIntegrationTests {
         #expect(engine.didReachTarget)
         await engine.present(state(0.4))
         #expect(!engine.didReachTarget)
+        engine.stop()
+    }
+
+    @Test("Arrival can skip saying Target reached and still confirm it", arguments: [true, false])
+    func quietArrival(speaks: Bool) async {
+        let engine = LiveFeedbackEngine()
+        engine.setChannels(audio: false, voice: true, haptics: false)
+        engine.speaksArrival = speaks
+        await engine.present(.outcome(.arrived, at: Date()))
+        #expect(engine.didReachTarget)
+        // Whether the voice tried to start, even on a machine that can't play it.
+        #expect((engine.voice.isRunning || engine.voice.lastError != nil) == speaks)
+        engine.stop()
+    }
+
+    @Test("A drift warning shows under the finger's direction while guiding, never over the arrival hold")
+    func driftWarningYieldsToHold() async {
+        let engine = LiveFeedbackEngine()
+        engine.setChannels(audio: false, voice: false, haptics: false)
+        let drift = "Panel near the edge. Aim your phone a little left."
+        await engine.present(state(0.4), panelDriftWarning: drift)
+        #expect(engine.instructionText == "Move right.\n" + drift)
+        await engine.present(state(0.4), panelDriftWarning: nil)
+        #expect(engine.instructionText == "Move right.")
+        await engine.present(state(0), panelDriftWarning: drift)
+        #expect(engine.instructionText == "Stop. Hold here.")
+        engine.stop()
+    }
+
+    @Test("The beat keeps going while the panel drifts")
+    func driftKeepsTheBeat() async throws {
+        var beats = 0
+        let haptics = HapticsExperienceEngine(onPulse: { beats += 1 })
+        let engine = LiveFeedbackEngine(haptics: haptics)
+        engine.setChannels(audio: false, voice: false, haptics: true)
+        let drift = "Panel near the edge. Aim your phone a little left."
+        // 2.8 beats a second at this distance.
+        await engine.present(state(0.6), panelDriftWarning: drift)
+        #expect(haptics.isRunning && haptics.mode == .pulsed)
+        try await Task.sleep(for: .milliseconds(30))
+        let before = beats
+        #expect(before > 0)
+        // A frame every 100 ms, as tracking sends them, all drifting.
+        for _ in 0..<8 {
+            try await Task.sleep(for: .milliseconds(100))
+            await engine.present(state(0.6), panelDriftWarning: drift)
+        }
+        #expect(haptics.isRunning && beats > before)
+        engine.stop()
+    }
+
+    @Test("An out-of-view warning replaces Guidance paused, once per change")
+    func lossWarning() async {
+        let engine = LiveFeedbackEngine()
+        engine.setChannels(audio: false, voice: false, haptics: false)
+        await engine.present(.outcome(.lostTracking, at: Date()))
+        #expect(engine.instructionText == "Guidance paused.")
+        let lost = "Panel out of view. Aim your phone right."
+        await engine.present(.outcome(.lostTracking, at: Date()), panelDriftWarning: nil, panelLossWarning: lost)
+        #expect(engine.instructionText == lost)
+        await engine.present(state(0.4))
+        #expect(engine.instructionText != lost)
         engine.stop()
     }
 

@@ -92,7 +92,7 @@ func scanProblemNearMisses() {
     #expect(!ScanProblem.isNearMiss(target: "time", in: mapWithLabel("Timer")))
 }
 
-@Test("spoken messages are nonempty and distinct")
+@Test("spoken messages are short, nonempty and distinct")
 func scanProblemSpokenMessages() {
     let problems: [ScanProblem] = [
         .noPanel,
@@ -107,6 +107,7 @@ func scanProblemSpokenMessages() {
     let messages = problems.map(\.spoken)
 
     #expect(messages.allSatisfy { !$0.isEmpty })
+    #expect(messages.allSatisfy { $0.split(separator: " ").count <= 8 }, "Short enough to hear once")
     #expect(Set(messages).count == messages.count)
     #expect(ScanProblem.aim(target: "Start", advice: .moveCloser).spoken == "I couldn't find Start. Move closer")
 }
@@ -118,6 +119,17 @@ func scanProblemFullFrame() {
 
     #expect(ScanProblem.after(detection, photo: photo, target: "Start") == .panelCutOff)
     #expect(ScanProblem.after(detection, photo: photo, target: nil) == .panelCutOff)
+}
+
+@Test("a full-frame scan says the outline wasn't found, not which way to move")
+func scanProblemFullFrameSentence() {
+    // In #186's table of the Magic Chef frames, the full-frame ones were too far
+    // (9) or at an angle (7), never too close, so "Move back" was wrong every time.
+    let spoken = ScanProblem.panelCutOff.spoken
+    #expect(spoken == "Show all four corners and scan again")
+    for direction in ["back", "closer", "left", "right", "up", "down"] {
+        #expect(!spoken.lowercased().contains(direction))
+    }
 }
 
 @Test("successful target matching produces no problem")
