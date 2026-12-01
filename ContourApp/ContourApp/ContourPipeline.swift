@@ -448,6 +448,7 @@ final class ContourPipeline {
         // Said in place of "Guidance paused." It keeps the first direction seen
         // until the panel is back in view.
         var panelLossWarning: String?
+        let aspect = Self.panelAspect(of: panelReference)
         for await frame in source.frames() {
             if Task.isCancelled || generation != session { break }
             let sample = guidanceSamples?.get()
@@ -505,7 +506,8 @@ final class ContourPipeline {
             // out of view is lost even if the tracker kept a frame, so it's ridden
             // out, goes quiet and is announced like any other loss.
             let now = guidanceNow()
-            let candidate = panelLossWarning == nil ? arrivalCandidate(for: frame, target: target, trace: trace)
+            let candidate = panelLossWarning == nil
+                ? arrivalCandidate(for: frame, target: target, panelAspect: aspect, trace: trace)
                 : .outcome(.lostTracking, at: frame.timestamp)
             let state = arrivalHold.update(candidate, at: now)
             let decision = loss.update(isUsable: state.outcome != .lostTracking, at: now)
@@ -594,15 +596,37 @@ final class ContourPipeline {
     /// alone and can reach a neighbouring key, so a finger resting on 8 would
     /// otherwise arrive at 0. A vetoed frame keeps guiding toward the target.
     private func arrivalCandidate(for frame: TrackingFrame, target: SurfaceMap.Button,
-                                  trace: GuidanceTrace) -> GuidanceState {
-        let candidate = MockGuidance.state(for: frame, target: target)
+                                  panelAspect: Double, trace: GuidanceTrace) -> GuidanceState {
+        let candidate = MockGuidance.state(for: frame, target: target, panelAspect: panelAspect)
         guard candidate.outcome == .arrived, let fingertip = frame.fingertip,
               let buttons = panelReference?.detection.map.buttons,
               !GuidanceArrivalNeighbours.targetIsNearest(fingertip, target: target, among: buttons)
         else { return candidate }
         trace.veto(target, fingertip: fingertip, buttons: buttons)
         return MockGuidance.state(fingertip: fingertip, target: target.bounds.center,
-                                  timestamp: frame.timestamp, arrivalRadius: 0)
+                                  timestamp: frame.timestamp, arrivalRadius: 0, panelAspect: panelAspect)
+    }
+
+    /// The scanned panel's height over its width, measured on the reference
+    /// photo's quad in upright pixels. Panel space stretches both axes to 0...1,
+    /// and the Demo Day keypad strip is over 3 times taller than wide, so
+    /// guidance needs this to pick "left" or "down" by the hand's real path.
+    /// 1 when there's no panel or the quad is degenerate.
+    nonisolated static func panelAspect(of reference: PanelReference?) -> Double {
+        guard let reference else { return 1 }
+        let size = reference.photo.pixelSize
+        let upright: (width: Double, height: Double) = switch reference.photo.orientation {
+        case .up, .down: (Double(size.width), Double(size.height))
+        case .left, .right: (Double(size.height), Double(size.width))
+        }
+        let quad = reference.detection.quad
+        func length(_ a: ImagePoint, _ b: ImagePoint) -> Double {
+            hypot((a.x - b.x) * upright.width, (a.y - b.y) * upright.height)
+        }
+        let sides = length(quad.topLeft, quad.bottomLeft) + length(quad.topRight, quad.bottomRight)
+        let ends = length(quad.topLeft, quad.topRight) + length(quad.bottomLeft, quad.bottomRight)
+        let aspect = sides / ends
+        return aspect.isFinite && aspect > 0 ? aspect : 1
     }
 }
 

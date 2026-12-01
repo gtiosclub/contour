@@ -245,6 +245,53 @@ struct MockFeedbackTests {
         #expect(MockGuidance.state(for: lostFinger, target: target).vector == nil)
     }
 
+    @Test("an aspect of 1 changes nothing", arguments: [
+        (PanelPoint(x: 0.95, y: 0.60), PanelPoint(x: 0.741, y: 0.776)),
+        (PanelPoint(x: 0.1, y: 0.9), PanelPoint(x: 0.6, y: 0.2)),
+        (PanelPoint(x: 0.5, y: 0.2), PanelPoint(x: 0.5, y: 0.8)),
+    ])
+    func squareAspectIsUnchanged(fingertip: PanelPoint, target: PanelPoint) {
+        let before = MockGuidance.state(fingertip: fingertip, target: target,
+                                        timestamp: MockTrackingSource.fixedEpoch, arrivalRadius: 0)
+        let square = MockGuidance.state(fingertip: fingertip, target: target,
+                                        timestamp: MockTrackingSource.fixedEpoch, arrivalRadius: 0, panelAspect: 1)
+        #expect(square == before)
+    }
+
+    /// The Demo Day keypad strip is 3.38 times taller than wide (the 19:43 scan),
+    /// with Start at (0.741, 0.776). A finger above and a bit right of Start is
+    /// 0.209 panel units sideways but 0.176 down, so in panel units sideways wins
+    /// and the user was sent left first. In real proportions down is 3 times
+    /// bigger, so the direction points mostly down.
+    @Test("on a tall strip the direction follows the real path, not the stretched one")
+    func tallStripPointsDown() throws {
+        let start = SurfaceMap.Button(label: "Start", bounds: PanelRect(x: 0.616, y: 0.746, width: 0.25, height: 0.06),
+                                      confidence: 1)
+        let finger = frame(at: PanelPoint(x: 0.95, y: 0.60))
+        let stretched = try #require(MockGuidance.state(for: finger, target: start).vector)
+        #expect(abs(stretched.direction.dx) > abs(stretched.direction.dy))
+
+        let real = try #require(MockGuidance.state(for: finger, target: start, panelAspect: 3.38).vector)
+        #expect(abs(real.direction.dy) > abs(real.direction.dx))
+        #expect(real.direction.dx < 0 && real.direction.dy > 0)
+        #expect(abs(real.direction.magnitude - 1) < 1e-9)
+        // Distance stays in panel units.
+        #expect(real.normalizedDistance == stretched.normalizedDistance)
+    }
+
+    @Test("the aspect doesn't move the arrival oval")
+    func aspectKeepsArrival() {
+        let start = SurfaceMap.Button(label: "Start", bounds: PanelRect(x: 0.616, y: 0.746, width: 0.25, height: 0.06),
+                                      confidence: 1)
+        let center = start.bounds.center
+        // The oval's half-sizes are 0.1125 by 0.027.
+        for (dx, dy, arrives) in [(0.11, 0.0, true), (0.0, 0.026, true), (0.115, 0.0, false), (0.0, 0.028, false)] {
+            let state = MockGuidance.state(for: frame(at: center.offset(by: PanelVector(dx: dx, dy: dy))),
+                                           target: start, panelAspect: 3.38)
+            #expect((state.outcome == .arrived) == arrives, "dx \(dx) dy \(dy)")
+        }
+    }
+
     @Test("a lost frame becomes lostTracking")
     func lostBecomesOutcome() {
         let state = MockGuidance.state(
