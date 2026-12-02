@@ -26,10 +26,10 @@ struct LiveFeedbackIntegrationTests {
 
     @Test("A little outside the smallest arrival zone still gets a direction")
     func deadZoneAtTheOval() {
-        // 0.015 panel units right of a key with the floor-sized zone, divided by
+        // 0.018 panel units right of a key with the 0.017 floor, divided by
         // the panel diagonal the way MockGuidance reports it.
         var policy = ExperienceDirectionInstruction()
-        policy.update(state(0.016 / 2.0.squareRoot(), dx: 1, dy: 0).vector!, at: 1)
+        policy.update(state(0.018 / 2.0.squareRoot(), dx: 1, dy: 0).vector!, at: 1)
         #expect(policy.voiceGuidance == .direction(.right, near: true))
 
         // Inside it there's nothing left to correct on either axis.

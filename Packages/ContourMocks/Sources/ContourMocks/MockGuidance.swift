@@ -107,9 +107,9 @@ public enum MockGuidance {
     public enum ArrivalTuning {
         /// Each half of the oval as a share of the key's width or height. Under
         /// 0.5, a key's oval stays inside the key and off its neighbour's center.
-        public static let share = 0.32
+        public static let share = 0.38
         /// The smallest half-size, so a thin word box is still holdable.
-        public static let floor = 0.015
+        public static let floor = 0.017
         /// The largest half-sizes, so an oversized box can't swallow the panel.
         public static let widthCap = 0.09
         public static let heightCap = 0.04

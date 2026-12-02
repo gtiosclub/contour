@@ -203,16 +203,16 @@ struct MockFeedbackTests {
             MockGuidance.state(for: frame(at: center.offset(by: PanelVector(dx: dx, dy: dy))), target: zero)
                 .outcome == .arrived
         }
-        #expect(arrived(0.063, 0))
-        #expect(!arrived(0.067, 0))
-        #expect(arrived(0, 0.020))
-        #expect(!arrived(0, 0.022))
-        let insideBuffer = center.offset(by: PanelVector(dx: 0.070, dy: 0))
-        let beyondBuffer = center.offset(by: PanelVector(dx: 0.074, dy: 0))
+        #expect(arrived(0.075, 0))
+        #expect(!arrived(0.077, 0))
+        #expect(arrived(0, 0.0245))
+        #expect(!arrived(0, 0.025))
+        let insideBuffer = center.offset(by: PanelVector(dx: 0.084, dy: 0))
+        let beyondBuffer = center.offset(by: PanelVector(dx: 0.086, dy: 0))
         #expect(MockGuidance.isInArrivalZone(insideBuffer, of: zero, scale: MockGuidance.ArrivalTuning.exitScale))
         #expect(!MockGuidance.isInArrivalZone(beyondBuffer, of: zero, scale: MockGuidance.ArrivalTuning.exitScale))
         // Inside on each axis alone, but outside together: an oval, not a box.
-        #expect(!arrived(0.08, 0.026))
+        #expect(!arrived(0.06, 0.02))
     }
 
     @Test("a stop nearer the key below no longer counts as arrived")
@@ -231,7 +231,7 @@ struct MockFeedbackTests {
     @Test("a thin word box gets the floor and a huge box gets the cap")
     func floorAndCap() {
         let thin = MockGuidance.arrivalZone(for: key(x: 0, y: 0, width: 0.01, height: 0.01))
-        #expect(thin.x == 0.015 && thin.y == 0.015)
+        #expect(thin.x == 0.017 && thin.y == 0.017)
         let huge = MockGuidance.arrivalZone(for: key(x: 0, y: 0, width: 0.9, height: 0.5))
         #expect(huge.x == 0.09 && huge.y == 0.04)
     }
@@ -288,8 +288,8 @@ struct MockFeedbackTests {
         let start = SurfaceMap.Button(label: "Start", bounds: PanelRect(x: 0.616, y: 0.746, width: 0.25, height: 0.06),
                                       confidence: 1)
         let center = start.bounds.center
-        // The oval's half-sizes are 0.08 by 0.0192.
-        for (dx, dy, arrives) in [(0.079, 0.0, true), (0.0, 0.018, true), (0.081, 0.0, false), (0.0, 0.020, false)] {
+        // The oval's half-sizes are 0.09 by 0.0228.
+        for (dx, dy, arrives) in [(0.089, 0.0, true), (0.0, 0.0226, true), (0.091, 0.0, false), (0.0, 0.023, false)] {
             let state = MockGuidance.state(for: frame(at: center.offset(by: PanelVector(dx: dx, dy: dy))),
                                            target: start, panelAspect: 3.38)
             #expect((state.outcome == .arrived) == arrives, "dx \(dx) dy \(dy)")
