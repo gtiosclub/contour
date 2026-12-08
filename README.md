@@ -13,20 +13,123 @@ other. That's what this repo's shape is for.
 
 ---
 
+## Where it stands
+
+Demo Day was **Wednesday, December 2, 2026**. The demo task is a cook time on a
+real microwave: the user says *"Cook for a minute and a half"*, the phone reads
+the plan back (*"Minute and a half: 1, 3, 0, Start."*), then guides a finger to
+each of the four keys in turn.
+
+What's on `main`:
+
+- **Scan.** One tap on the camera view takes up to three photos and maps the
+  panel's keys and labels, on the phone.
+- **Ask.** Say a key ("Start") or a cook time, or pick a key from the on-screen
+  list.
+- **Guide.** The camera follows the fingertip. Spoken directions, a beat that
+  speeds up near the key and haptics lead it there, and "Stop" says it has
+  arrived.
+- **Cook times.** Any one clear time from 1 second to 99:59 becomes a list of
+  keys the app walks through one at a time.
+- **Optional planner.** Free-form requests can go to an OpenAI planner on our
+  server, if the build includes its config.
+
+What it doesn't do yet:
+
+- It can't tell that a key was pressed. After each key the user says "next", or
+  taps **Move on**.
+- It has only been tuned on two microwaves: a Magic Chef and the Demo Day
+  microwave.
+- It hasn't been tried with blind users.
+
+---
+
+## How it works
+
+**Scan** ([`SurfaceUnderstanding`](Packages/SurfaceUnderstanding/README.md)).
+Each photo goes through three stages:
+
+1. `PanelDetector` finds the panel with Vision rectangle detection. Of the
+   candidates holding (nearly) the most keys, it picks the tightest one, not
+   the biggest.
+2. `ButtonDetector` finds the keys.
+3. `LabelReader` reads each key with Vision text recognition. It leaves a label
+   empty rather than guess.
+
+Then `KeypadReader` re-reads the panel in tiles and fits a phone-style
+1-2-3 grid to the digits it found, so digits Vision missed (the 0 above all)
+still get a place. It needs at least five digits that line up, in all three
+rows; otherwise it leaves the map alone. `TargetMatcher` turns what the user
+said into a key, and tells "not on this panel" apart from a low-confidence
+match.
+
+**Track** ([`Tracking`](Packages/Tracking/README.md)). On a phone with ARKit
+world tracking, the app uses the `magsacHybrid` method (otherwise feature
+matching alone):
+
+- OpenCV ORB features in the live frame are matched back to the scan photo, and
+  MAGSAC throws out bad matches.
+- ARKit tells it how the phone moved, so it knows where to look next and can
+  carry the panel through short gaps.
+- The fingertip is the index-finger tip from Vision hand-pose detection.
+
+The fingertip is placed on the panel's flat map, in normalized panel
+coordinates.
+
+**Guide** ([`ContourFeedback`](Packages/ContourFeedback/README.md)).
+`LiveFeedbackEngine` runs one beat clock for sound and haptics, from about once
+a second far away to six times a second at the key.
+
+- Directions use 17 prerecorded clips ("Move left", "A little upward", "Stop",
+  and others). Longer lines, like the read-back, use the iPhone's speech.
+- A key counts only after the fingertip stays in an oval inside it for
+  1.25 seconds, and never while another key is nearer the finger.
+- If the panel is lost for more than a moment, guidance goes quiet and says so.
+  It doesn't steer from a stale position.
+
+**Cook times** (`ContourApp/ContourApp/Voice/CookTimePlan.swift`). The phone
+parses the time itself and refuses rather than guesses: "2 or 3 minutes" or
+"cook for 5" gets no plan. The key order depends on the panel:
+
+- **Time Cook, digits, Start** on a panel that has Time Cook.
+- **Digits, then Start** on a panel like the Demo Day one, where tapping a digit
+  doesn't start cooking.
+
+The plan is read back before guidance starts. Cook times never go to the
+server.
+
+**Optional planner** (`ContourApp/ContourApp/OpenAI/`, and `TaskPlanner.swift`
+in `SurfaceUnderstanding`).
+
+- **What it gets.** A request the phone can't handle itself (not a key name, no
+  time) can be sent to a Firebase function that asks OpenAI for a list of keys.
+  It sends only the request text and the keys' ids and labels, never images or
+  audio.
+- **How plans are checked.** Every plan is held to the phone's rules: each step
+  must be one clear key, and the sentence spoken is rebuilt from the key names.
+- **Failure.** Any failure falls back to the phone's own match.
+- **Where the server lives.** Its code is not in this repo.
+
+---
+
 ## The one rule
 
 > **Every package's shipping code depends on `ContourCore` and nothing else.**
 > **Test targets may also use `ContourMocks`.**
+> **One agreed exception: Tracking's C++ matcher uses OpenCV.**
 
-`ContourCore` holds the shared types and the three protocols. It depends on
-nothing. Every other package depends only on it, which means **no team can
-import another team's code** — not by accident, not on a deadline, not "just
-this once". `ContourApp` and `Harness` are the only places the packages meet.
+`ContourCore` holds the shared types and the three protocols, and depends on
+nothing. Every other package depends only on it, so no team can import another
+team's code. `ContourApp` and `Harness` are the only places the packages meet.
 
 That holds *within* a team too. Experience owns `ContourFeedback`, `ContourUI`
-and `ContourMocks`, and they still can't import each other. Same team, same
-rule — the boundary is about what ships linked together, not about who is in
-which group chat.
+and `ContourMocks`, and they still can't import each other.
+
+**The OpenCV exception.** `Tracking` has a second source target,
+`ContourFeatureMatcher` (C++), which links OpenCV through
+[`opencv-spm`](https://github.com/yeatse/opencv-spm), pinned to an exact version
+(agreed in #81). OpenCV stays behind a C interface: no Swift file imports it,
+and it never reaches `ContourCore`.
 
 ```
                                     ┌──────────────────┐
@@ -35,128 +138,115 @@ which group chat.
           ┌─────────────────┬─────────────────┴─────────────────┬─────────────────┐
   ┌───────────────┐ ┌───────────────┐ ┌───────────────┐ ┌───────────────┐ ┌───────────────┐
   │    Surface    │ │    Tracking   │ │    Contour    │ │    Contour    │ │    Contour    │
-  │ Understanding │ │               │ │    Feedback   │ │       UI      │ │     Mocks     │
+  │ Understanding │ │  (+ OpenCV in │ │    Feedback   │ │       UI      │ │     Mocks     │
+  │               │ │  C++ matcher) │ │               │ │               │ │               │
   ├───────────────┤ ├───────────────┤ ├───────────────┤ ├───────────────┤ ├───────────────┤
   │    Surface    │ │    Tracking   │ │   Experience  │ │   Experience  │ │   Experience  │
   └───────┬───────┘ └───────┬───────┘ └───────┬───────┘ └───────┬───────┘ └───────┬───────┘
           └─────────────────┴─────────────────┼─────────────────┴─────────────────┘
                                    ┌──────────┴─────────┐
                                    │ ContourApp (iOS)   │   the wiring. may depend on everything.
-                                   │ Harness   (macOS)  │
+                                   │ Harness   (macOS)  │   (Harness uses Core, Feedback, Mocks)
                                    └────────────────────┘
 ```
 
-`Scripts/check-dependencies.sh` enforces this, and CI runs it on every PR. If it
-fails on your branch, the fix is almost never "add the dependency" — it's either
-that the type belongs in `ContourCore`, or that the wiring belongs in
-`ContourApp`.
+`Scripts/check-dependencies.sh` enforces this, and CI runs it on every PR. It
+checks:
+
+- each package's local dependencies against an allow-list;
+- remote packages: Tracking's exact-pinned `opencv-spm` is the agreed one. Any
+  other remote package fails the check in `ContourCore` and gets a warning
+  anywhere else;
+- `ContourMocks` stays out of shipping targets;
+- no team imports another team's package, in `Sources/` or `Tests/`;
+- OpenCV headers appear only in `ContourFeatureMatcher`'s `.cpp` files;
+- `ContourCore` imports no other Contour package.
+
+If it fails on your branch, the fix is almost never "add the dependency". The
+type belongs in `ContourCore`, or the wiring belongs in `ContourApp`.
 
 ---
 
-## ⚠️ ContourCore freezes at the end of Week 2 (Fri Sep 25)
+## ContourCore is frozen
 
-`Packages/ContourCore` is the contract every team builds against. Right now it
-is marked **DRAFT** and it is open: argue with it, file issues, bring changes to
-a lead. That window closes at the **end of Week 2**.
+`Packages/ContourCore` is the contract every team builds against. It froze at
+the end of Week 2 (Fri Sep 25). Since then its types haven't changed. The only
+commit (7b98036) moved it to iOS/macOS 27 and `swift-tools-version: 6.4`.
 
-**After the freeze, any change to `ContourCore` requires sign-off from the leads
-of all three teams.** Not one team, not a majority — all three. A change there
-breaks everyone at once, so the cost of getting it wrong is three teams' week,
-not one person's afternoon.
-
-If you open a PR that touches `ContourCore` after the freeze:
+**Any change to `ContourCore` needs sign-off from the leads of all three
+teams.** A change there breaks everyone at once. If you open one:
 
 1. Tag the leads of all three teams.
 2. Say in the PR description exactly what breaks and who has to change code.
 3. Update `ContourMocks` in the same PR so the fakes still match.
 4. Update `COORDINATES.md` if the coordinate convention is affected.
 
-The PR template has a checklist for this. `CODEOWNERS` routes the review.
-
-**So: spend Week 1 and Week 2 arguing about `ContourCore`.** That is the cheapest
-time you will ever have to change it.
+The PR template has a checklist for this. `CODEOWNERS` names the reviewers,
+but its GitHub teams don't exist yet, so it routes nothing: tag the leads
+yourself.
 
 ---
 
-## The three teams
+## Teams
 
-Each package has its own README with that track's Weeks 2–3 deliverables, its
-contract, its lanes, and the specific traps that will bite it. Start there, not
-here.
-
-| Team | Leads | Packages | Owns | Produces |
-|------|-------|----------|------|----------|
-| **Surface Understanding** | Neel, Aadarsh | [`SurfaceUnderstanding`](Packages/SurfaceUnderstanding/README.md) | Reading a panel from a photo — detection, OCR, layout, matching a spoken request to a control | `SurfaceMap`, `TargetMatch` |
-| **Tracking / Spatial** | Remy, Zaynah | [`Tracking`](Packages/Tracking/README.md) | Finding the finger and the panel in live frames, frame to frame | `AsyncStream<TrackingFrame>` |
-| **Experience** | Ashwanth, Nancy, Anushka | [`ContourFeedback`](Packages/ContourFeedback/README.md), [`ContourUI`](Packages/ContourUI/README.md), [`ContourMocks`](Packages/ContourMocks/README.md) | Everything the user perceives: haptics, audio, speech, the camera experience, target selection, accessibility | `PanelPhoto`, target choice; consumes `GuidanceState` |
-
-Experience is the two old Feedback/Guidance and Product/UI teams, merged. The
-packages did not merge with them — see [the one rule](#the-one-rule).
+| Team | Leads | Packages | Owns |
+|------|-------|----------|------|
+| **Surface Understanding** | Neel, Aadarsh | [`SurfaceUnderstanding`](Packages/SurfaceUnderstanding/README.md) | Reading a panel from a photo: detection, labels, the keypad grid, matching a request to a key |
+| **Tracking / Spatial** | Remy, Zaynah | [`Tracking`](Packages/Tracking/README.md) | Finding the panel and the fingertip in live frames |
+| **Experience** | Ashwanth, Nancy, Anushka | [`ContourFeedback`](Packages/ContourFeedback/README.md), [`ContourUI`](Packages/ContourUI/README.md), [`ContourMocks`](Packages/ContourMocks/README.md) | Everything the user perceives: voice, sound, haptics, the camera screen, accessibility |
 
 Shared, owned by the leads:
 
 | | |
 |---|---|
-| [`Packages/ContourCore`](Packages/ContourCore/README.md) | The contract. Types + three protocols. **Frozen end of Week 2.** |
-| `ContourApp/` | The iOS app. Wires the packages together and owns no features. |
+| [`Packages/ContourCore`](Packages/ContourCore/README.md) | The contract. Types + three protocols. **Frozen.** |
+| `ContourApp/` | The iOS app: wiring, the camera screen, cook times, the optional planner, debug tools. |
 
 `Packages/ContourMocks` and `Harness/` sit with Experience but serve everyone;
 a change to either is reviewed by the leads as well.
 
-There is a fourth track in the timeline — **Design** (Kaylee): state-by-state
-feel spec, camera acquisition and target selection flows. It has no Swift package
-because its Weeks 2–3 deliverables are specs and flows, not code. It owes
-Experience both the feel spec and the flows.
+**Design** (Kaylee) is a fourth track with no Swift package. It owns the app's
+visual system and the feel of the guidance.
 
 ### Lanes
 
-Every junior owns a lane. A lane is a named slice of a package with one owner,
-so that "who is doing the haptics" has an answer that isn't "Experience".
+A lane is a named slice of a package with one owner. These match the Lanes
+table in each package's README, which also lists the files.
 
-| Team | Lane | Owner | Files |
-|---|---|---|---|
-| Surface Understanding | Panel Reader | Sanvi | `PanelDetector`, `ButtonDetector`, `LiveSurfaceUnderstanding` |
-| Surface Understanding | Labels & Target Matching | Srinivas | `LabelReader`, `TargetMatcher` |
-| Surface Understanding | Eval & Test Set | Neel, Aadarsh | `TestSet` |
-| Tracking / Spatial | Panel Registration & Lost Tracking | Miguel | `PanelTracker` |
-| Tracking / Spatial | Fingertip & Frame Math | Babitha | `FingertipTracker` |
-| Tracking / Spatial | TrackingFrame emitter & latency | Remy, Zaynah | `LiveTrackingSource` |
-| Experience | Haptics | Karan | `ProximityHaptics`, `ChosenGuidanceModel` |
-| Experience | Audio & Speech | Rishika | `DirectionalAudio`, `SpeechQueue` |
-| Experience | App Flow | Asav | `CaptureFlow`, `GuidanceFlow` |
-| Experience | Outcome Signals & Harness | Ashwanth, Nancy, Anushka | `OutcomeAnnouncer`, `LiveFeedbackEngine`, `Harness/` |
-| Experience | Accessibility & Launch | Ashwanth, Nancy, Anushka | `PlaceholderViews`, `ContourApp/ContentView` |
-| Experience | Mocks & Integration | Ashwanth, Nancy, Anushka | `Packages/ContourMocks`, `ContourApp/ContourPipeline` |
+| Team | Lane | Owner |
+|---|---|---|
+| Surface Understanding | Panel Detector | Aarav |
+| Surface Understanding | Button Detector | Sanvi |
+| Surface Understanding | Labels | Srinivas |
+| Surface Understanding | Target Matching | Asav |
+| Surface Understanding | Eval & Test Set | Vrishin |
+| Surface Understanding | Wiring the stages (officers) | Neel, Aadarsh |
+| Tracking / Spatial | Panel Registration & Lost Tracking | Miguel |
+| Tracking / Spatial | Fingertip & Frame Math | Babitha |
+| Tracking / Spatial | TrackingFrame emitter & latency (officers) | Remy, Zaynah |
+| Experience | Haptics | Karan |
+| Experience | Audio & Speech | Rishika |
+| Experience | App Flow | Asav |
+| Experience | Outcome Signals & Harness (officers) | Ashwanth, Nancy, Anushka |
+| Experience | Accessibility & Launch (officers) | Ashwanth, Nancy, Anushka |
+| Experience | Mocks & Integration (officers) | Ashwanth, Nancy, Anushka |
 
-Each source file's header names its lane. The PR template asks which lane a
-change sits in — that is the question, not which package.
+Many source files name their lane in the header, and the PR template asks
+which lane a change sits in.
+[`docs/TIMELINE.md`](docs/TIMELINE.md) is the original 11-week plan. It still
+shows Week 11 (Nov 23–27) for Demo Day, which moved to Dec 2.
 
-Dates, gates, and every track's deliverables: **[`docs/TIMELINE.md`](docs/TIMELINE.md)**.
+### Mocks and the Harness
 
-### Nobody is blocked
+Every protocol has a deterministic mock in `ContourMocks`: seeded, no
+randomness, fixed timestamps. That way each package can be tested on its own.
+`MockSurfaceMaps.microwave` is a hardcoded six-button panel.
 
-Every protocol has a mock from day one, so each team can build and test its
-whole package before any other team has working code:
-
-- **Surface Understanding** gets `PanelPhoto` in, returns a `SurfaceMap`.
-  Doesn't need a camera.
-- **Tracking / Spatial** gets a target and emits frames. Doesn't need detection
-  to work.
-- **Experience** gets `GuidanceState` and nothing else for feedback — and gets
-  the Harness, which runs on a Mac with no phone and no camera at all. For the
-  UI side it gets `MockSurfaceMaps.microwave`, a hardcoded six-button panel, and
-  can build the whole selection flow against it.
-
-**How you actually reach the mocks:** `import ContourMocks` in your package's
-**test target**, which every team package's manifest already allows. Your
-package's *source* target still cannot see them, and CI fails the PR if it does —
-that is what keeps fake microwaves off a user's phone. So a mock-driven test
-lives in `Tests/`, and the app gets its mocks from `ContourApp`, which may import
-anything.
-
-The mocks are **deterministic** — seeded, no randomness, fixed timestamps. Same
-input, same output, every run, every machine. Don't break that; tests across all
-three teams depend on it.
+- **Using the mocks.** Import `ContourMocks` in your package's **test target**.
+  Your package's *source* target cannot see it, and CI fails the PR if it does;
+  that keeps fake microwaves off a user's phone.
+- **What the app uses.** The app may import anything. It uses `ContourMocks` for
+  the simulator pipeline, and its guidance geometry comes from `MockGuidance`.
 
 ---
 
@@ -179,10 +269,8 @@ y=1  +---------------------------+             v
 - **No pixel coordinates cross a package boundary.** Convert at your edge.
 
 Full convention, with the reasoning: **[`Packages/ContourCore/COORDINATES.md`](Packages/ContourCore/COORDINATES.md)**.
-
-Getting `y` backwards sends every user's finger the wrong way, and it is the
-single most likely bug in this project. There's a test in `ContourCoreTests`
-that pins it.
+Getting `y` backwards sends every user's finger the wrong way. A test in
+`ContourCoreTests` pins it.
 
 ---
 
@@ -193,8 +281,8 @@ that pins it.
 - **macOS 27** or later — the Harness targets macOS 27
 - **Xcode 27** (Swift 6.4, iOS 27 SDK) — the packages use `swift-tools-version: 6.4`
   and will not load in Xcode 26
-- An **iPhone running iOS 27** for anything involving the camera. Surface
-  Understanding, and Experience's feedback lanes, can get a long way without one.
+- An **iPhone running iOS 27** for anything involving the camera. The simulator
+  runs the app on the mock pipeline.
 
 ### Clone and open
 
@@ -205,13 +293,9 @@ open Contour.xcworkspace     # the workspace, NOT ContourApp.xcodeproj
 ```
 
 Always open **`Contour.xcworkspace`**. It contains both app targets and all six
-packages. Opening a single `.xcodeproj` works for a quick build but you won't
-see the other team's packages.
+packages.
 
 ### Run on device
-
-The camera work needs a real phone — the simulator has no rear camera worth
-pointing at a microwave.
 
 1. Plug in an iPhone running iOS 27 and trust the Mac.
 2. Select the **`ContourApp`** scheme and your device.
@@ -231,17 +315,29 @@ pointing at a microwave.
    Apple Developer membership details or the DEVELOPMENT_TEAM setting from a
    project where you have already selected the team.
 4. Run. First launch on a free account needs
-   *Settings → General → VPN & Device Management → Trust*.
+   *Settings → General → VPN & Device Management → Trust*. A free account's
+   install expires after 7 days.
 
-What you'll see on day one is a status screen listing which components are live
-and which are mocked, plus buttons to run the mock pipeline end to end. That's
-expected — the four team packages are still empty rooms.
+On a phone the app opens straight into the live camera screen:
+
+1. Tap **Scan panel** (or the camera view) with the panel in frame.
+2. Tap again and say a key or a cook time, or open the button list.
+3. With VoiceOver on, a two-finger double-tap does the main action.
+
+Settings and Help are side pages.
+
+### Turn on the optional planner
+
+Without it the app does everything except free-form requests. To turn it on,
+get `AppCheck.local.plist` from a lead and put it in `ContourApp/ContourApp/`.
+Files in that folder are bundled automatically. It is Git-ignored. Never commit
+it or paste its contents anywhere.
 
 ### Run the Harness
 
-The Harness is a **macOS app**. No iPhone, no camera, no tracking. It builds
+The Harness is a **macOS app**: no iPhone, no camera, no tracking. It builds
 synthetic `TrackingFrame`s from sliders and pushes them into whatever
-`FeedbackEngine` you inject. Experience should live in it.
+`FeedbackEngine` you inject.
 
 1. Open `Contour.xcworkspace`.
 2. Select the **`Harness`** scheme and **My Mac**.
@@ -249,16 +345,14 @@ synthetic `TrackingFrame`s from sliders and pushes them into whatever
 
 You get:
 
-- **Fingertip x/y sliders**, ranging past `0…1` so you can push the finger off
-  the panel — a real case guidance has to handle.
-- **Tracking quality** picker: `good` / `degraded` / `lost`.
-- **Target** picker over the canned six-button microwave.
-- **Four outcome buttons**: `arrived`, `lostTracking`, `notFound`, `lowConfidence`.
-- **Walk to target**, which replays the deterministic mock approach so you can
-  feel a whole run rather than scrub one frame.
+- fingertip x/y sliders that go past `0…1`;
+- a tracking-quality picker;
+- a target picker over the six-button mock microwave;
+- outcome buttons;
+- **Walk to target**, which replays a whole mock approach.
 
-To feel your own engine instead of the printing mock, change one line in
-`Harness/Harness/HarnessApp.swift`:
+To feel the real engine instead of the printing mock, add the import and change
+one line in `Harness/Harness/HarnessApp.swift`:
 
 ```swift
 import ContourFeedback
@@ -271,33 +365,48 @@ actual test.
 ### Run the tests
 
 ```bash
-# Everything, the way CI does it
+# The way CI does it. Run these one at a time.
 ./Scripts/check-dependencies.sh
 for p in Packages/*/; do (cd "$p" && swift test); done
+
+# App tests (CI runs a listed set of suites; see .github/workflows/ci.yml)
+xcodebuild test -workspace Contour.xcworkspace -scheme ContourApp \
+  -destination "platform=iOS Simulator,name=iPhone 17,OS=27.0" \
+  -skipMacroValidation CODE_SIGNING_ALLOWED=NO
 
 # Just your package — seconds, no simulator, no signing
 cd Packages/ContourFeedback && swift test
 ```
 
-Package tests run natively on macOS. Put your tests in your package, not in the
-app target — they'll run in seconds instead of minutes.
+Package tests run natively on macOS, so put package logic's tests in the
+package. App-level behaviour lives in `ContourApp/ContourTests`: the wiring,
+cook times, the planner flow and lifecycle.
 
 ---
 
-## Working in your package
+## Debugging on a phone
 
-Your package is an **empty room**. Every function body is
-`fatalError("unimplemented — owned by <team> / <lane>")` and every file has a
-header naming its lane and what the package owes the app. Replace the bodies;
-**keep the signatures** — other teams are compiling against them right now.
+Debug builds keep a record of every run. Release builds keep none of this.
 
-When your package is ready to be switched on, move your line from
-`ContourPipeline.mock()` into `ContourPipeline.live()` in
-`ContourApp/ContourApp/ContourPipeline.swift` and add your `Component` to
-`liveComponents`. Mixed configurations — one team live, two still mocked — are
-expected and supported. That's why each protocol is mocked separately.
+- **Traces.** `DebugTrace` writes one JSON-lines file per launch to the app's
+  `Documents/Traces`. Each file records scans, what was heard, plans, each key's
+  guidance and why it ended, everything said, and a once-a-second summary while
+  guiding.
+- **Scans.** `ScanArchive` saves every scan's photo and result to
+  `Documents/Scans`.
+- **Copying them to the Mac.** `Scripts/pull-traces.sh` and
+  `Scripts/pull-scans.sh` copy traces and scans to the Mac. The scans folder
+  works as input to the `KeypadReaderTests` real-frames scoreboard.
+- **Developer Tools.** Debug builds only, reached from Help:
+  - live tracking views with a tracking-method picker;
+  - Review Last Scan and a guidance feedback test;
+  - cook-time switches: **Use numbers first despite other labels** is on by
+    default in debug builds;
+  - **Straighter route**, off by default.
 
-### Conventions
+---
+
+## Conventions
 
 - **Swift 6 language mode**, strict concurrency. Everything crossing a boundary
   is `Sendable`.
@@ -307,8 +416,7 @@ expected and supported. That's why each protocol is mocked separately.
   people who can't see the panel. Every control gets a label and a trait the day
   it's added, and VoiceOver is how you test UI work.
 - **One PR, one lane.** If you're touching two teams' packages, something is in
-  the wrong place. Experience owns three packages, so "one team" isn't a tight
-  enough rule there — name the lane instead.
+  the wrong place.
 
 ---
 
@@ -317,43 +425,59 @@ expected and supported. That's why each protocol is mocked separately.
 ```
 contour/
 ├── Contour.xcworkspace          ← open this
-├── ContourApp/                  iOS app. The wiring. Owns no features.
-├── docs/TIMELINE.md             11 weeks, four gates, deliverables per track
-├── Packages/                    every package has its own README — read yours
-│   ├── ContourCore/             the contract — FROZEN END OF WEEK 2
+├── ContourApp/
+│   ├── ContourApp/              iOS app: wiring, camera screen, Voice/ (cook times),
+│   │                            OpenAI/ (optional planner), Debug/ (traces, tools)
+│   ├── ContourTests/            app tests
+│   └── Config/                  signing template
+├── Packages/                    every package has its own README
+│   ├── ContourCore/             the contract — frozen
 │   │   └── COORDINATES.md       the coordinate convention. read it.
 │   ├── SurfaceUnderstanding/    Surface Understanding
-│   ├── Tracking/                Tracking / Spatial
+│   ├── Tracking/                Tracking / Spatial (+ ContourFeatureMatcher, C++/OpenCV)
 │   ├── ContourFeedback/         Experience
 │   ├── ContourUI/               Experience
 │   └── ContourMocks/            deterministic fakes (Experience ships these)
-├── Harness/                     macOS rig — Experience's blindfold tester
+├── Harness/                     macOS rig for feeling guidance without a phone
 ├── Scripts/
-│   └── check-dependencies.sh    enforces the one rule
+│   ├── check-dependencies.sh    enforces the one rule
+│   ├── pull-traces.sh           copy debug traces off a phone
+│   ├── pull-scans.sh            copy saved scans off a phone
+│   └── generate-*.py            rebuild the earcons and voice clips
+├── docs/                        design notes (below) and TIMELINE.md
 └── .github/                     CI, PR template, CODEOWNERS
 ```
+
+### Design notes
+
+- Panel hand-off and tracking: [`PANEL_TRACKING`](docs/PANEL_TRACKING.md),
+  [`TRACKING_FOUNDATION`](docs/TRACKING_FOUNDATION.md),
+  [`FEATURE_MATCHING_BACKEND`](docs/FEATURE_MATCHING_BACKEND.md),
+  [`CAMERA_SCAFFOLD`](docs/CAMERA_SCAFFOLD.md)
+- Guidance: [`GUIDANCE_ARRIVAL_HOLD`](docs/GUIDANCE_ARRIVAL_HOLD.md),
+  [`GUIDANCE_LOSS_PROGRESS`](docs/GUIDANCE_LOSS_PROGRESS.md),
+  [`TARGET_REQUEST_TRACKING`](docs/TARGET_REQUEST_TRACKING.md)
+- App wiring: [`LAUNCH_EXPERIENCE_INTEGRATION`](docs/LAUNCH_EXPERIENCE_INTEGRATION.md),
+  [`PANEL_INITIALIZATION_RESTART`](docs/PANEL_INITIALIZATION_RESTART.md),
+  [`SURFACE_FALLBACK_AND_MANUAL_TEST`](docs/SURFACE_FALLBACK_AND_MANUAL_TEST.md)
 
 ---
 
 ## CI
 
-The repo is public, so GitHub Actions is free. Every PR and every push to
-`main` runs:
+The repo is public, so GitHub Actions is free. Every PR, every push to `main`
+and any manual run start two jobs:
 
-1. **Package isolation** on Linux. `Scripts/check-dependencies.sh` catches a
-   team reaching into another team's package, and `ContourMocks` leaking into a
-   shipping target.
-2. **build + test** on macOS. `swift test` in all six packages, then
-   `xcodebuild` for `ContourApp` (iOS Simulator) and `Harness` (macOS).
+1. **Package isolation** on Linux: `Scripts/check-dependencies.sh`.
+2. **build + test** on the `xcode-27` macOS image, with Xcode pinned to 27.0
+   exactly. In order:
+   - `swift test` in all six packages;
+   - build `ContourApp` for the iOS Simulator;
+   - `xcodebuild test` on the app's test suites (iPhone 17, iOS 27.0);
+   - build `Harness` for macOS.
 
-Red CI, no merge. Run `swift test` in your package before you push anyway, it's
-faster than waiting on CI.
+A new push to the same branch cancels the run in progress.
 
-## Camera and panel-reference integration
-
-The app owns shared capture and debug UI; Tracking consumes frames. Surface
-Understanding returns `PanelDetection` (reference photo ID, image-space quad,
-and button map). Core's `PanelReference` pairs it with the matching photo.
-See [the handoff](docs/PANEL_TRACKING.md), [camera scaffold](docs/CAMERA_SCAFFOLD.md),
-and the [finger](docs/issues/fingertip-tracking.md) / [panel](docs/issues/panel-tracking.md)
-starting tasks. Live algorithms remain lane assignments, not scaffold features.
+`main` requires a pull request with one approval (repo admins can bypass it).
+Red CI means no merge: that's a team rule, not a GitHub setting, so check the
+run before you merge.
